@@ -15,7 +15,7 @@ finds the installed ones. A package that is missing or broken does not stop the 
 | `mesh` | ANYmesher | Meshing a geometry file and mesh quality |
 | `solver` | ANYfeSolver | Element formulations, analysis capabilities, runtimes |
 | `results` | ANYpostFE | Results files, extremes, probes |
-| `files` | ANYfileIO | Reading and converting model and results files |
+| `files` | ANYfileIO | Reading model and results files |
 | `material` | ANYmaterial | Steel grades, hardening curves, material library |
 | `section` | ANYsection | Beam-section catalogue |
 | `loads` | ANYloads | Pressure formulas and tables, waves, Morison force |
