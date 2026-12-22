@@ -154,7 +154,8 @@ class Turns:
     The calls of a domain run in the order they arrived, so that a save holds
     what the client had done when it asked for it.  Only a read may pass, and
     only saves: they change nothing that it reads, and may wait for another
-    domain's save.
+    domain.  Saves run in the order they arrived in the whole server, because
+    two domains may be told to write the same file.
     """
 
     def __init__(self) -> None:
@@ -177,20 +178,21 @@ class Turns:
     def _start(self) -> None:
         # No await in here, so every decision sees one consistent list.
         busy = {turn.domain for turn in self._turns if turn.running}
-        writing = any(turn.running and turn.effect == "write" for turn in self._turns)
+        # An earlier save that runs, waits, or may be one (its domain still loads).
+        earlier_write = any(turn.running and turn.effect == "write" for turn in self._turns)
         passed: dict[str, set[str | None]] = {}
         for turn in self._turns:
             if turn.running:
                 continue
             ahead = passed.setdefault(turn.domain, set())
-            free = turn.effect is not None and turn.domain not in busy and not (turn.effect == "write" and writing)
+            free = turn.effect is not None and turn.domain not in busy and not (turn.effect == "write" and earlier_write)
             if free and (not ahead or (turn.effect == "read" and ahead == {"write"})):
                 turn.running = True
                 turn.start.set()
                 busy.add(turn.domain)
-                writing = writing or turn.effect == "write"
             else:
                 ahead.add(turn.effect)
+            earlier_write = earlier_write or turn.effect in ("write", None)
 
 
 def build_server(tools: Tools) -> Server:

@@ -513,3 +513,46 @@ def test_a_cancelled_or_failed_call_gives_its_turn_away():
         assert seen == ["ran"]
 
     anyio.run(run)
+
+
+def test_saves_run_in_the_order_they_were_sent_across_domains():
+    # The first domain is busy when its save arrives; both saves may name one file.
+    started, _ = _run_turns([("read", "a", "read", 0.2), ("save a", "a", "write", 0), ("save b", "b", "write", 0),
+                             ("solve", "c", "compute", 0)])
+    assert started == ["read", "solve", "save a", "save b"]
+
+
+def test_later_saves_do_not_keep_an_earlier_one_waiting():
+    plan = [("read 0", "a", "read", 0.05), ("save", "a", "write", 0)]
+    for i in range(1, 6):
+        plan += [(f"read {i}", "a", "read", 0.05), (f"other {i}", "b", "write", 0.05)]
+    started, _ = _run_turns(plan)
+    assert started[:2] == ["read 0", "save"]
+
+
+def test_a_save_waits_for_an_earlier_call_whose_effect_is_not_known_yet():
+    import anyio
+
+    from anymcp.server import Turns
+
+    async def run():
+        turns, order = Turns(), []
+
+        async def slow():
+            await anyio.sleep(0.2)
+            return "write"
+
+        async def quick():
+            return "write"
+
+        async def one(name, domain, look_up):
+            async with turns.take(domain, look_up):
+                order.append(name)
+
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as group:
+                group.start_soon(one, "first", "cold", slow)
+                group.start_soon(one, "second", "warm", quick)
+        assert order == ["first", "second"]
+
+    anyio.run(run)
