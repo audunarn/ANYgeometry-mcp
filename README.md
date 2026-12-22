@@ -1,5 +1,13 @@
 # ANYgeometry MCP
 
+This repository holds two MCP servers:
+
+- [`packages/anymcp`](packages/anymcp/README.md): one server for all ANY* packages (ANYfem,
+  geometry, meshing, results, materials, loads and more). Use this one for new work.
+- `anygeometry-mcp`, described below: the original server for one ANYgeometry document.
+
+## The ANYgeometry reference server
+
 Reference stdio MCP adapter for `ANYgeometry>=0.4.1,<0.5`. The adapter exposes
 the kernel's provider-neutral automation protocol; it does not interpret
 natural language and never executes generated Python.
