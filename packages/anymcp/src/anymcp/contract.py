@@ -62,10 +62,23 @@ def _line(value: object, what: str, limit: int) -> str:
     return value
 
 
-def _holds_key(value: object, key: str) -> bool:
-    if isinstance(value, Mapping):
-        return key in value or any(_holds_key(item, key) for item in value.values())
-    return isinstance(value, (list, tuple)) and any(_holds_key(item, key) for item in value)
+def _names_dialect(schema: object) -> bool:
+    """True if a schema, or one inside it, has the keyword ``$schema``."""
+
+    if isinstance(schema, (list, tuple)):
+        return any(map(_names_dialect, schema))
+    if not isinstance(schema, Mapping):
+        return False
+    if "$schema" in schema:
+        return True
+    for key, value in schema.items():
+        if key in ("const", "enum", "default", "examples"):
+            continue  # data, not schemas
+        if key in ("properties", "patternProperties", "dependentSchemas", "$defs", "definitions") and isinstance(value, Mapping):
+            value = list(value.values())  # the keys are names
+        if _names_dialect(value):
+            return True
+    return False
 
 
 def _operation(domain: str, raw: object) -> Operation:
@@ -87,7 +100,7 @@ def _operation(domain: str, raw: object) -> Operation:
         Draft202012Validator.check_schema(schema)
     except SchemaError as error:
         raise ContractError(f"{where}: invalid input_schema: {error.message}") from error
-    if _holds_key(schema, "$schema"):
+    if _names_dialect(schema):
         raise ContractError(f"{where}: input_schema must not name a $schema; it is JSON Schema 2020-12")
     return Operation(domain, name, _line(raw["summary"], f"{where}: summary", MAX_SUMMARY),
                      raw["effect"], schema, _Validator(schema))

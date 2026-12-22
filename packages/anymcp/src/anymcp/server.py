@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 import logging
-import sys
+import os
 from typing import Any
 
 import anyio
@@ -108,6 +108,13 @@ class Tools:
         domain = operation.partition(".")[0] if isinstance(operation, str) else None
         return domain if domain in self.host.domains else None
 
+    def writes(self, name: str, arguments: Mapping[str, Any] | None) -> bool:
+        operation = self._direct.get(name) if self.mode == "direct" else (arguments or {}).get("operation")
+        try:
+            return self.host.operation(operation).effect == "write"
+        except HostError:
+            return False  # the call itself gives the refusal
+
     def _compact(self, name: str, arguments: dict[str, Any], before_start: Callable[[], object]) -> str:
         tool = next((item for item in COMPACT_TOOLS if item.name == name), None)
         if tool is None:
@@ -142,7 +149,8 @@ def build_server(tools: Tools) -> Server:
     queues = {domain: anyio.Lock() for domain in tools.host.domains}
     # At most one call runs per domain, so this always leaves a thread for each.
     running = anyio.CapacityLimiter(len(queues) + 1)
-    looking = anyio.CapacityLimiter(4)
+    looking = anyio.CapacityLimiter(40)
+    writing = anyio.Lock()
 
     async def list_tools(_context: Any, _params: Any) -> types.ListToolsResult:
         return types.ListToolsResult(tools=list(tools.tools))
@@ -150,7 +158,13 @@ def build_server(tools: Tools) -> Server:
     async def call_tool(_context: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         # Engineering calls block; keep the protocol loop free to answer.
         domain = tools.domain(params.name, params.arguments)
-        async with queues[domain] if domain else nullcontext():
+        writes = False
+        if domain:
+            if not tools.host.loaded(domain):
+                await anyio.to_thread.run_sync(tools.writes, params.name, params.arguments, limiter=looking)
+            writes = tools.writes(params.name, params.arguments)
+        # A write waits for other writes first, and only then takes its domain.
+        async with writing if writes else nullcontext(), queues[domain] if domain else nullcontext():
             return await anyio.to_thread.run_sync(tools.call, params.name, params.arguments, _refuse_if_cancelled,
                                                   limiter=running if domain else looking)
 
@@ -169,7 +183,10 @@ def serve(host: Host, mode: str = "compact") -> None:
                 await server.run(read, write, server.create_initialization_options())
             finally:
                 host.close()
-                # Text still in the buffer would come out after the pipes are back.
-                sys.stdout.flush()
 
-    anyio.run(run)
+    try:
+        anyio.run(run)
+    finally:
+        # The SDK has given stdout back.  Text that Python or a C library still
+        # holds in a buffer must not follow the last reply.
+        os.dup2(2, 1)

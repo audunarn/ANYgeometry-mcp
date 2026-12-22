@@ -50,6 +50,13 @@ class Session:
             raise ValueError("thickness must be positive")
         if kind == "nan":
             return {"x": float("nan")}
+        if kind == "control characters":
+            raise ValueError("\0" * 400)
+        if kind in ("cyclic details", "odd code"):
+            error = ValueError("typed")
+            error.code, error.details = "TYPED" if kind == "cyclic details" else "\ud800" * 900, {}
+            error.details["self"] = error.details
+            raise error
         if kind == "odd path":
             error = ValueError("typed")
             error.code, error.path = "TYPED", "\ud800"
@@ -72,6 +79,13 @@ class Session:
     def do_wait(self):
         time.sleep(3)
         return {"done": True}
+
+    def do_odd_edit(self, kind):
+        self.value += 1
+        if kind == "cyclic":
+            return self.do_cyclic()
+        return {"surrogate key": {"from \udcff": float("nan")}, "long key": {"k" * 1200: float("nan")},
+                "nan": float("nan"), "object": object()}[kind]
 
     def do_cyclic(self):
         self.value += 1
@@ -116,6 +130,8 @@ class Provider:
         {"name": "surrogate", "summary": "Edit, then reply with text that is not valid", "effect": "edit", "input_schema": _schema()},
         {"name": "long_text", "summary": "Reply with 2000 characters", "effect": "read", "input_schema": _schema()},
         {"name": "wait", "summary": "Take a while", "effect": "compute", "input_schema": _schema()},
+        {"name": "odd_edit", "summary": "Edit, then reply with something that cannot be sent", "effect": "edit",
+         "input_schema": _schema({"kind": TEXT}, ["kind"])},
         {"name": "cyclic", "summary": "Edit, then reply with a list that holds itself", "effect": "edit", "input_schema": _schema()},
         {"name": "very_slow_save", "summary": "Write after a long wait", "effect": "write", "input_schema": _schema({"path": TEXT}, ["path"])},
         {"name": "live", "summary": "Reply with an object the session keeps changing", "effect": "read", "input_schema": _schema()},
@@ -155,12 +171,20 @@ def hosted():
     return Provider()
 
 
+def _native(text):
+    import ctypes
+
+    (ctypes.cdll.ucrtbase if sys.platform == "win32" else ctypes.CDLL(None)).puts(text.encode())
+
+
 def chatty():
     print("factory banner")
+    _native("native factory banner")
 
     class Loud(Session):
         def close(self):
             print("closing banner")
+            _native("native closing banner")
 
     made = Provider()
     made.open = Loud

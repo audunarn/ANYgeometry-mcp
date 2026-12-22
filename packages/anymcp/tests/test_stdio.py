@@ -86,7 +86,7 @@ def test_printing_while_loading_or_closing_stays_out_of_the_protocol():
             out, err = child.communicate(timeout=30)
         finally:
             child.kill()
-        assert out == "" and "factory banner" in err and "closing banner" in err, mode
+        assert out == "" and "factory banner" in err and "closing banner" in err and "native closing banner" in err, mode
 
 
 def test_a_cancelled_write_that_waits_for_another_domain_never_runs(tmp_path):
@@ -133,3 +133,28 @@ def test_many_descriptions_of_a_slow_domain_do_not_stop_a_loaded_one():
                         await client.call_tool("any_read", {"operation": "fake.state"})
 
     anyio.run(run)
+
+
+def test_a_write_that_waits_for_another_domain_does_not_block_reads(tmp_path):
+    base = _server("provider", "--root", str(tmp_path), "--allow-write")
+    base.args[base.args.index("fake")] = "fake,other"
+    base.args += ["--provider", "other=fake_provider:other"]
+
+    async def run():
+        with anyio.fail_after(60):
+            async with stdio_client(base) as (read, write), ClientSession(read, write) as client:
+                await client.initialize()
+
+                async def save(operation, path):
+                    await client.call_tool("any_run", {"operation": operation, "arguments": {"path": path}})
+
+                async with anyio.create_task_group() as group:
+                    group.start_soon(save, "fake.very_slow_save", "first.txt")
+                    await anyio.sleep(1)
+                    group.start_soon(save, "other.save", "second.txt")
+                    await anyio.sleep(0.3)
+                    with anyio.fail_after(2):
+                        await client.call_tool("any_read", {"operation": "other.state"})
+
+    anyio.run(run)
+    assert (tmp_path / "first.txt").exists() and (tmp_path / "second.txt").exists()

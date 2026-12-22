@@ -33,6 +33,8 @@ class Roots:
         drive, tail = os.path.splitdrive(text)
         if os.name == "nt" and bool(drive) != tail.startswith(("/", "\\")):
             raise PathRefused("BAD_PATH", "'C:name' and '\\name' depend on the current drive or folder; give a full or relative path")
+        if tail.endswith(("/", "\\") if os.name == "nt" else "/"):
+            raise PathRefused("BAD_PATH", "the path names a folder, not a file")
         for root in self.roots:
             # Decide on the text first.  Touching an outside path is already an
             # access; on Windows a network path would contact its server.

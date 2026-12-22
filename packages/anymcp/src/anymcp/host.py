@@ -72,17 +72,22 @@ def _short(text: str) -> str:
 
 
 def error_reply(error: BaseException, limit: int = MAX_RESULT_BYTES) -> str:
-    """The error as JSON text of at most ``limit`` bytes."""
+    """The error as JSON text of at most ``limit`` bytes, whatever the error holds."""
 
     record = error_record(error)
-    for key in ("code", "message", "path"):
-        if key in record:
-            record[key] = _short(record[key]).encode("utf-8", "replace").decode("utf-8")
-    text = dumps({"error": record})
-    if len(text.encode("utf-8")) > limit:
-        message = record["message"].encode("ascii", "replace").decode("ascii")[:max(limit // 4, 100)]
-        text = dumps({"error": {"code": record["code"][:64], "message": message}})
-    return text
+    record["message"] = _short(record["message"])
+    try:
+        text = dumps({"error": record})
+        if len(text.encode("utf-8")) <= limit:
+            return text
+    except (ValueError, RecursionError):
+        pass
+
+    def plain(value: str, size: int) -> str:
+        return "".join(item for item in value if " " <= item <= "~" and item not in '"\\')[:size]
+
+    return dumps({"error": {"code": plain(record["code"], 64) or "REFUSED",
+                            "message": plain(record["message"], 400) or "refused; the reason cannot be shown"}})
 
 
 def error_record(error: BaseException) -> dict[str, Any]:
@@ -96,7 +101,7 @@ def error_record(error: BaseException) -> dict[str, Any]:
             try:
                 dumps(details)
                 made["details"] = dict(details)
-            except ValueError:
+            except (ValueError, RecursionError):
                 pass
         return made
     if isinstance(error, (ValueError, TypeError, LookupError, ArithmeticError, PermissionError, NotImplementedError)):
@@ -139,6 +144,9 @@ class Host:
                     self._broken[domain] = f"{type(error).__name__}: {error}"
                     raise HostError("DOMAIN_UNAVAILABLE", f"{domain}: {self._broken[domain]}") from error
             return self._providers[domain]
+
+    def loaded(self, domain: str) -> bool:
+        return domain in self._providers or domain in self._broken
 
     def _available(self, operation: Operation) -> bool:
         return operation.effect != "write" or self._roots.allow_write
@@ -243,14 +251,15 @@ class Host:
                 text = dumps(result)
             except (ValueError, RecursionError) as error:
                 _log.error("%s returned an invalid result: %s", item.full_name, error)
-                code, problem = "BAD_RESULT", f"{item.full_name} returned an invalid result: {_short(str(error))}"
+                code, problem = "BAD_RESULT", f"{item.full_name} returned an invalid result"
             else:
                 size = len(text.encode("utf-8"))
                 if size <= self.limit:
                     return text
                 code, problem = "RESULT_TOO_LARGE", f"the result is {size} bytes; the limit is {self.limit}"
         if changed:
-            # Not an error: the caller would repeat an edit that was made.
+            # Not an error: the caller would repeat an edit that was made.  The
+            # text holds nothing of the reply, so it can always be sent.
             return dumps({"operation_was_done": True, "reply_omitted": problem + ". Do not repeat the operation; read the state instead"})
         raise HostError(code, problem + (". Ask for fewer items or less detail" if code == "RESULT_TOO_LARGE" else ""))
 

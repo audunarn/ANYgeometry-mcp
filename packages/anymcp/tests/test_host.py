@@ -378,3 +378,34 @@ def test_a_schema_cannot_choose_another_dialect():
         "n": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "description": "n"}}}},)
     with pytest.raises(ContractError, match="schema"):
         check_provider("fake", raw)
+
+
+# -- round 3 ----------------------------------------------------------------
+@pytest.mark.parametrize("kind", ["surrogate key", "long key", "cyclic", "nan", "object"])
+def test_no_reply_of_an_edit_can_hide_that_it_was_done(kind):
+    tools = Tools(make(max_result_bytes=1000))
+    made = tools.call("any_run", {"operation": "fake.odd_edit", "arguments": {"kind": kind}})
+    text = made.content[0].text
+    assert not made.is_error and json.loads(text)["operation_was_done"] is True and len(text.encode()) <= 1000
+
+
+@pytest.mark.parametrize("kind", ["control characters", "odd path", "long", "cyclic details", "odd code"])
+def test_every_refusal_is_sent_within_the_limit(kind):
+    made = Tools(make(max_result_bytes=1000)).call("any_read", {"operation": "fake.fail", "arguments": {"kind": kind}})
+    text = made.content[0].text
+    assert made.is_error and len(text.encode()) <= 1000 and json.loads(text)["error"]["code"]
+
+
+@pytest.mark.parametrize("path", ["a.txt/", "a.txt//", "sub/"])
+def test_a_folder_spelling_is_no_file(tmp_path, path):
+    (tmp_path / "a.txt").write_text("x")
+    roots = Roots((tmp_path,), allow_write=True)
+    assert refused(roots.resolve_write, path, True).code == "BAD_PATH"
+    assert refused(roots.resolve_read, path).code == "BAD_PATH"
+
+
+def test_an_argument_may_be_called_schema():
+    raw = fake_provider.Provider()
+    raw.operations = ({**raw.operations[0], "input_schema": {**raw.operations[0]["input_schema"], "properties": {
+        "$schema": {"type": "string", "description": "a name", "enum": [{"$schema": "data"}]}}}},)
+    assert check_provider("fake", raw)
