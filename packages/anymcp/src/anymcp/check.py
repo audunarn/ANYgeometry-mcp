@@ -18,7 +18,10 @@ import_module(module.partition(".")[0])
 before = set(sys.modules)
 provider = getattr(import_module(module), attribute)()
 list(provider.operations)
-print(json.dumps(sorted({name.partition(".")[0] for name in set(sys.modules) - before} & {"numpy", "scipy", "h5py", "xarray", "mcp"})))
+def tops(names):
+    return {name.partition(".")[0] for name in names}
+print(json.dumps({"forbidden": sorted(tops(sys.modules) & {"mcp", "anymcp"}),
+                  "eager": sorted(tops(set(sys.modules) - before) & {"numpy", "scipy", "h5py", "xarray"})}))
 """
 
 
@@ -33,8 +36,13 @@ def check_target(domain: str, target: str) -> list[str]:
     lazy = subprocess.run([sys.executable, "-c", _LAZY, target], capture_output=True, text=True, timeout=120)
     if lazy.returncode:
         problems.append(f"fresh import failed: {lazy.stderr.strip()[-500:]}")
-    elif json.loads(lazy.stdout):
-        problems.append(f"listing operations imports {', '.join(json.loads(lazy.stdout))}; import them in open() or call()")
+    else:
+        found = json.loads(lazy.stdout.strip().splitlines()[-1])
+        if found["forbidden"]:
+            problems.append(f"the provider imports {', '.join(found['forbidden'])}; a provider is plain data and needs neither")
+        # What the package's own __init__ imports is its own choice.
+        if found["eager"]:
+            problems.append(f"listing operations imports {', '.join(found['eager'])}; import them in open() or call()")
     host = Host({domain: load_factory(target)}, Roots(()))
     try:
         for item in provider.operations.values():

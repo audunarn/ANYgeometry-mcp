@@ -6,6 +6,10 @@ import os
 from pathlib import Path
 
 
+def _resolved(path: Path) -> Path:
+    return path.resolve()
+
+
 class PathRefused(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -26,6 +30,9 @@ class Roots:
         if not self.roots:
             raise PathRefused("NO_ROOT", "file access is off; start the server with --root FOLDER")
         text = os.fspath(path)
+        drive, tail = os.path.splitdrive(text)
+        if drive and not tail.startswith(("/", "\\")):
+            raise PathRefused("BAD_PATH", "'C:name' depends on the current folder of the drive; give a full or relative path")
         for root in self.roots:
             # Decide on the text first.  Touching an outside path is already an
             # access; on Windows a network path would contact its server.
@@ -35,8 +42,13 @@ class Roots:
             relative = joined.relative_to(root)
             if any(":" in part for part in relative.parts):
                 raise PathRefused("BAD_PATH", "the path contains ':'")
-            resolved = joined.resolve()
-            if resolved.is_relative_to(root):
+            # Device names (NUL, COM1) and names whose end Windows drops.
+            if hasattr(os.path, "isreserved") and os.path.isreserved(str(relative)):
+                raise PathRefused("BAD_PATH", "the path contains a name that Windows reserves")
+            resolved = _resolved(joined)
+            # Exact comparison: a Windows folder can be case-sensitive, and
+            # Path.is_relative_to ignores case there.
+            if resolved.parts[:len(root.parts)] == root.parts:
                 return resolved
         raise PathRefused("OUTSIDE_ROOT", "the path is outside the folders this server may use")
 

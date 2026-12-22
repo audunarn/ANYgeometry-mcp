@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import nullcontext
 import logging
 from typing import Any
 
@@ -12,7 +13,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
 from . import __version__
-from .host import Host, HostError, dumps, error_record
+from .host import Host, HostError, dumps, error_record, error_reply
 
 _log = logging.getLogger("anymcp")
 
@@ -87,19 +88,25 @@ class Tools:
             if self.mode == "direct":
                 if name not in self._direct:
                     raise HostError("UNKNOWN_TOOL", f"no tool {name!r}")
-                result = self.host.call(self._direct[name], arguments)
+                text = self.host.call_text(self._direct[name], arguments)
             else:
-                result = self._compact(name, arguments)
-            text, failed = dumps(result), False
+                text = self._compact(name, arguments)
+            failed = False
         except Exception as error:
-            record = error_record(error)
-            if record["code"] == "INTERNAL":
+            if error_record(error)["code"] == "INTERNAL":
                 _log.exception("tool %s failed", name)
-            text, failed = dumps({"error": record}), True
+            text, failed = error_reply(error, self.host.limit), True
         # Text only: also sending structured content would double what the model reads.
         return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=failed)
 
-    def _compact(self, name: str, arguments: dict[str, Any]) -> Any:
+    def domain(self, name: str, arguments: Mapping[str, Any] | None) -> str | None:
+        """The domain whose session a tool call would use."""
+
+        operation = self._direct.get(name) if self.mode == "direct" else (arguments or {}).get("operation")
+        domain = operation.partition(".")[0] if isinstance(operation, str) else None
+        return domain if domain in self.host.domains else None
+
+    def _compact(self, name: str, arguments: dict[str, Any]) -> str:
         tool = next((item for item in COMPACT_TOOLS if item.name == name), None)
         if tool is None:
             raise HostError("UNKNOWN_TOOL", f"no tool {name!r}")
@@ -108,20 +115,29 @@ class Tools:
         problem = next(Draft202012Validator(tool.input_schema).iter_errors(arguments), None)
         if problem is not None:
             raise HostError("BAD_ARGUMENTS", f"{problem.json_path}: {problem.message[:300]}")
-        if name == "any_find":
-            return self.host.find(arguments.get("query", ""), arguments.get("domain"))
-        if name == "any_describe":
-            return self.host.describe(arguments["names"])
-        return self.host.call(arguments["operation"], arguments.get("arguments"), reading=name == "any_read")
+        if name in ("any_read", "any_run"):
+            return self.host.call_text(arguments["operation"], arguments.get("arguments"), reading=name == "any_read")
+        text = dumps(self.host.find(arguments.get("query", ""), arguments.get("domain")) if name == "any_find"
+                     else self.host.describe(arguments["names"]))
+        if len(text.encode("utf-8")) > self.host.limit:
+            raise HostError("RESULT_TOO_LARGE", "ask for fewer names at a time")
+        return text
 
 
 def build_server(tools: Tools) -> Server:
+    # Calls to one domain queue here and not in a worker thread, so that they
+    # take no thread from other domains and a cancelled one never starts.
+    queues = {domain: anyio.Lock() for domain in tools.host.domains}
+    threads = anyio.CapacityLimiter(len(queues) + 8)
+
     async def list_tools(_context: Any, _params: Any) -> types.ListToolsResult:
         return types.ListToolsResult(tools=list(tools.tools))
 
     async def call_tool(_context: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         # Engineering calls block; keep the protocol loop free to answer.
-        return await anyio.to_thread.run_sync(tools.call, params.name, params.arguments)
+        domain = tools.domain(params.name, params.arguments)
+        async with queues[domain] if domain else nullcontext():
+            return await anyio.to_thread.run_sync(tools.call, params.name, params.arguments, limiter=threads)
 
     return Server("anymcp", version=__version__, instructions=tools.instructions,
                   on_list_tools=list_tools, on_call_tool=call_tool)
@@ -129,13 +145,14 @@ def build_server(tools: Tools) -> Server:
 
 def serve(host: Host, mode: str = "compact") -> None:
     async def run() -> None:
-        server = build_server(Tools(host, mode))
         # The SDK (2.2 or later) keeps the protocol pipes away from printing
-        # libraries and from the worker processes that solvers start.
+        # libraries and from the worker processes that solvers start.  Loading
+        # and closing providers belongs inside it too.
         async with stdio_server() as (read, write):
-            await server.run(read, write, server.create_initialization_options())
+            try:
+                server = build_server(Tools(host, mode))
+                await server.run(read, write, server.create_initialization_options())
+            finally:
+                host.close()
 
-    try:
-        anyio.run(run)
-    finally:
-        host.close()
+    anyio.run(run)

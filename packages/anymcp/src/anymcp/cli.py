@@ -64,7 +64,11 @@ def main(argv: list[str] | None = None) -> int:
     targets = {point.name: point.value for point in entry_points(group=GROUP)} | extra
     failed = False
     for domain in loaders:
-        problems = check_target(domain, targets[domain])
+        try:
+            loaders[domain]()
+            problems = check_target(domain, targets[domain])
+        except Exception as error:
+            problems = [f"{type(error).__name__}: {error}"]
         failed |= bool(problems)
         print(f"{domain}: {'ok' if not problems else 'FAILED'}")
         for problem in problems:

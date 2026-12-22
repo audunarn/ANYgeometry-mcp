@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import time
 
 
 class Refused(ValueError):
@@ -33,6 +34,8 @@ class Session:
 
     def do_set_value(self, value):
         self.value = value
+        if hasattr(self, "live"):
+            self.live["value"] = value
         return {"value_m": value}
 
     def do_noisy(self):
@@ -47,11 +50,33 @@ class Session:
             raise ValueError("thickness must be positive")
         if kind == "nan":
             return {"x": float("nan")}
+        if kind == "long":
+            raise ValueError("long " * 5000)
         raise RuntimeError("defect")
 
     def do_big(self, size):
         self.value += 1
         return "x" * size
+
+    def do_surrogate(self):
+        self.value += 1
+        return {"label": "\ud800"}
+
+    def do_long_text(self):
+        return "x" * 200
+
+    def do_wait(self):
+        time.sleep(3)
+        return {"done": True}
+
+    def do_live(self):
+        return self.__dict__.setdefault("live", {"value": self.value})
+
+    def do_slow_save(self, path):
+        target = self.context["resolve_write"](path, False)
+        time.sleep(0.5)
+        target.write_text("x")
+        return {"saved": path}
 
     def do_read_text(self, path):
         return {"text": self.context["resolve_read"](path).read_text()}
@@ -72,6 +97,11 @@ class Provider:
         {"name": "fail", "summary": "Fail in a chosen way", "effect": "read", "input_schema": _schema({"kind": TEXT}, ["kind"])},
         {"name": "big", "summary": "Return much text", "effect": "edit",
          "input_schema": _schema({"size": {"type": "integer", "description": "characters"}}, ["size"])},
+        {"name": "surrogate", "summary": "Edit, then reply with text that is not valid", "effect": "edit", "input_schema": _schema()},
+        {"name": "long_text", "summary": "Reply with 200 characters", "effect": "read", "input_schema": _schema()},
+        {"name": "wait", "summary": "Take a while", "effect": "compute", "input_schema": _schema()},
+        {"name": "live", "summary": "Reply with an object the session keeps changing", "effect": "read", "input_schema": _schema()},
+        {"name": "slow_save", "summary": "Check, wait, then write", "effect": "write", "input_schema": _schema({"path": TEXT}, ["path"])},
         {"name": "read_text", "summary": "Read a text file", "effect": "read", "input_schema": _schema({"path": TEXT}, ["path"])},
         {"name": "save", "summary": "Save the value", "effect": "write",
          "input_schema": _schema({"path": TEXT, "overwrite": {"type": "boolean"}}, ["path"])},
@@ -93,3 +123,27 @@ def eager():
     import numpy  # noqa: F401
 
     return Provider()
+
+
+def named(domain):
+    made = Provider()
+    made.domain = domain
+    return made
+
+
+def hosted():
+    import anymcp  # noqa: F401
+
+    return Provider()
+
+
+def chatty():
+    print("factory banner", flush=True)
+
+    class Loud(Session):
+        def close(self):
+            print("closing banner", flush=True)
+
+    made = Provider()
+    made.open = Loud
+    return made

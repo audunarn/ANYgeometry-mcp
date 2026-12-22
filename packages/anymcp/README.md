@@ -98,7 +98,7 @@ class Provider:
             "input_schema": {
                 "type": "object",
                 "additionalProperties": False,
-                "properties": {"value": {"type": "number"}},
+                "properties": {"value": {"type": "number", "description": "any number"}},
                 "required": ["value"],
             },
         },
@@ -133,6 +133,9 @@ example = "example.mcp_provider:provider"
   `--allow-write`.
 - Raise an exception with `code`, and optionally `path` and `details`, for a refusal.
 - Import numerical packages inside the operation that needs them, so listing stays fast.
+- An operation with effect `edit`, `compute` or `write` either raises and leaves the state as
+  it was, or returns. If its reply is too large, the server says that the operation was done.
+- A schema type `integer` accepts `2`, not `2.0`.
 - Run `anymcp check --provider example=example.mcp_provider:provider`.
 
 ## Limits
@@ -141,5 +144,9 @@ example = "example.mcp_provider:provider"
   ANYfem window; exchange a project with the application through a saved file.
 - Domains do not share objects. Geometry made in `geometry` reaches `mesh` through a file,
   which needs `--allow-write`. ANYfem's own domain needs neither.
+- Besides the roots, a package may read its own data and files that the user configured for
+  it, such as the user material library. The caller cannot choose those.
 - The path check protects against mistakes by a model. It is not a sandbox for hostile
-  code running as the same user.
+  code running as the same user, or against files that another program replaces during a call.
+- Cancelling a call stops it only while it waits. ANYfem's long work runs as jobs, which
+  `fem.cancel_job` stops.

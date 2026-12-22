@@ -1,5 +1,7 @@
+import json
 import os
 from pathlib import Path
+import sys
 import threading
 
 import pytest
@@ -27,7 +29,7 @@ def test_a_broken_provider_is_named_and_does_not_stop_the_others():
     host = make()
     listed = {item["domain"]: item for item in host.find()["domains"]}
     assert "no module named numerics" in listed["gone"]["unavailable"]
-    assert listed["fake"]["operations"] == 7
+    assert listed["fake"]["operations"] == len(fake_provider.Provider.operations)
     found = host.find("set value")
     assert found["operations"][0]["name"] == "fake.set_value"
     assert "gone" in found["unavailable"][0]
@@ -36,7 +38,7 @@ def test_a_broken_provider_is_named_and_does_not_stop_the_others():
 
 def test_describe_gives_guide_and_schema():
     made = make().describe(["fake", "fake.set_value", "fake.save"])
-    assert "Units: m" in made["fake"]["guide"] and len(made["fake"]["operations"]) == 7
+    assert "Units: m" in made["fake"]["guide"] and len(made["fake"]["operations"]) == len(fake_provider.Provider.operations)
     assert made["fake.set_value"]["arguments"]["required"] == ["value"]
     assert made["fake.save"]["disabled"]
 
@@ -67,11 +69,9 @@ def test_unknown_operation_suggests_a_name():
     assert refused(make().call, "fake.setvalue").details["similar"][0] == "fake.set_value"
 
 
-def test_a_too_large_result_says_that_the_operation_was_done():
+def test_a_too_large_result_of_a_read_is_refused():
     host = make(max_result_bytes=100)
-    error = refused(host.call, "fake.big", {"size": 200})
-    assert error.code == "RESULT_TOO_LARGE" and error.details["operation_was_done"] is True
-    assert host.call("fake.state") == {"value_m": 1.0}
+    assert refused(host.call, "fake.long_text").code == "RESULT_TOO_LARGE"
 
 
 def test_error_kinds():
@@ -209,3 +209,128 @@ def test_read_only_mappings_in_results_and_refusals_are_sent_as_plain_json():
     error = ValueError("no")
     error.code, error.details = "NOPE", nested
     assert dumps(error_record(error)) == '{"code":"NOPE","message":"no","details":{"a":[{"b":1}]}}'
+
+
+# -- round 1 of the independent review --------------------------------------
+def test_an_edit_with_an_unusable_reply_is_reported_as_done():
+    tools = Tools(make(max_result_bytes=1000))
+    made = tools.call("any_run", {"operation": "fake.big", "arguments": {"size": 5000}})
+    body = json.loads(made.content[0].text)
+    assert not made.is_error and body["operation_was_done"] is True and "5002 bytes" in body["reply_omitted"]
+    made = tools.call("any_run", {"operation": "fake.surrogate", "arguments": {}})
+    assert not made.is_error and json.loads(made.content[0].text)["operation_was_done"] is True
+
+
+def test_every_reply_is_bounded():
+    host = make(max_result_bytes=1000)
+    tools = Tools(host)
+    for name, arguments in (("any_describe", {"names": [f"fake.{n}" for n in ("state", "set_value", "save", "big", "fail")]}),
+                            ("any_read", {"operation": "z" * 5000 + ".a"}), ("any_read", {"operation": "fake." + "z" * 5000}),
+                            ("any_read", {"operation": "fake.fail", "arguments": {"kind": "long"}})):
+        made = tools.call(name, arguments)
+        assert made.is_error and len(made.content[0].text.encode()) <= 1000, name
+
+
+def test_the_reply_is_fixed_while_the_domain_is_locked():
+    host = make()
+    text = host.call_text("fake.live")
+    host.call("fake.set_value", {"value": 9})
+    assert json.loads(text) == {"value": 0.0}
+
+
+def test_whole_floats_are_not_integers():
+    assert refused(make().call, "fake.big", {"size": 2.0}).code == "BAD_ARGUMENTS"
+
+
+def test_a_stalled_provider_load_does_not_block_a_loaded_domain():
+    entered, release = threading.Event(), threading.Event()
+
+    def slow():
+        entered.set()
+        assert release.wait(20)
+        return fake_provider.named("slow")
+
+    host = Host({"fake": fake_provider.provider, "slow": slow}, Roots(()))
+    host.call("fake.state")
+    worker = threading.Thread(target=host.provider, args=("slow",))
+    worker.start()
+    assert entered.wait(10)
+    done = threading.Event()
+    threading.Thread(target=lambda: (host.call("fake.state"), done.set()), daemon=True).start()
+    assert done.wait(5)
+    release.set()
+    worker.join(10)
+
+
+def test_writes_of_all_domains_wait_for_each_other(tmp_path):
+    host = Host({"fake": fake_provider.provider, "other": lambda: fake_provider.named("other")}, Roots((tmp_path,), allow_write=True))
+    codes = []
+
+    def save(domain):
+        try:
+            host.call(f"{domain}.slow_save", {"path": "a.txt"})
+            codes.append("saved")
+        except ValueError as error:
+            codes.append(error.code)
+
+    threads = [threading.Thread(target=save, args=(name,)) for name in ("fake", "other")]
+    [thread.start() for thread in threads]
+    [thread.join(20) for thread in threads]
+    assert sorted(codes) == ["EXISTS", "saved"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows path rules")
+@pytest.mark.parametrize("path", ["C:a.txt", "COM1", "nul", "NUL.txt", "sub/AUX", "a.txt.", "a.txt "])
+def test_windows_names_that_mean_something_else_are_refused(tmp_path, path):
+    (tmp_path / "a.txt").write_text("x")
+    roots = Roots((tmp_path,), allow_write=True)
+    assert refused(roots.resolve_write, path, True).code == "BAD_PATH"
+    assert refused(roots.resolve_read, path).code == "BAD_PATH"
+
+
+def test_a_sibling_that_differs_only_in_case_is_outside(tmp_path, monkeypatch):
+    from anymcp import paths
+
+    root = tmp_path / "models"
+    root.mkdir()
+    roots = Roots((root,))
+    # As in a case-sensitive Windows folder: the resolved path keeps its own case.
+    sibling = tmp_path / "Models" / "part.txt"
+    monkeypatch.setattr(paths, "_resolved", lambda path: sibling)
+    assert refused(roots.resolve_read, str(sibling)).code == "OUTSIDE_ROOT"
+
+
+def test_the_direct_mode_hint_names_no_missing_tool():
+    made = Tools(make(), "direct").call("fake__set_value", {})
+    assert made.is_error and "any_describe" not in made.content[0].text
+
+
+def test_check_finds_a_forbidden_import_and_a_duplicate_domain(monkeypatch, capsys):
+    import anymcp.contract as contract
+    from anymcp.check import check_target
+    from anymcp.cli import main
+
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([os.path.dirname(__file__), os.environ.get("PYTHONPATH", ""), *sys.path]))
+    assert any("anymcp" in problem for problem in check_target("fake", "fake_provider:hosted"))
+
+    class Point:
+        name, value = "fake", "fake_provider:provider"
+
+        def load(self):
+            return fake_provider.provider
+
+    monkeypatch.setattr(contract, "entry_points", lambda group: [Point(), Point()])
+    assert main(["check", "--domains", "fake"]) == 1
+    assert "more than one" in capsys.readouterr().out
+
+
+def test_the_readme_example_conforms(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from anymcp.check import check_target
+
+    text = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    (tmp_path / "readme_example.py").write_text(text.split("```python\n", 1)[1].split("```", 1)[0], encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")]))
+    assert check_target("example", "readme_example:provider") == []

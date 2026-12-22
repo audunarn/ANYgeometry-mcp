@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from jsonschema import Draft202012Validator
+from jsonschema.validators import extend
 from jsonschema.exceptions import SchemaError
 
 CONTRACT = 1
@@ -20,6 +21,11 @@ MAX_GUIDE = 1500
 
 _NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
 _OPERATION_KEYS = {"name", "summary", "effect", "input_schema"}
+
+
+# JSON Schema takes 2.0 for an integer, but a provider would get a float.
+_Validator = extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
+    "integer", lambda _checker, value: isinstance(value, int) and not isinstance(value, bool)))
 
 
 class ContractError(ValueError):
@@ -76,7 +82,7 @@ def _operation(domain: str, raw: object) -> Operation:
     except SchemaError as error:
         raise ContractError(f"{where}: invalid input_schema: {error.message}") from error
     return Operation(domain, name, _line(raw["summary"], f"{where}: summary", MAX_SUMMARY),
-                     raw["effect"], schema, Draft202012Validator(schema))
+                     raw["effect"], schema, _Validator(schema))
 
 
 def check_provider(domain: str, raw: Any) -> Provider:

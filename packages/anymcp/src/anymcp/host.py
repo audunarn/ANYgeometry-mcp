@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from difflib import get_close_matches
 import json
 import logging
@@ -15,6 +16,7 @@ from .paths import Roots
 
 MAX_RESULT_BYTES = 60_000
 MAX_DESCRIBE = 12
+MAX_MESSAGE = 2_000
 _log = logging.getLogger("anymcp")
 
 
@@ -43,7 +45,25 @@ def dumps(value: object) -> str:
             return [plain(child, f"{where}[{index}]") for index, child in enumerate(item)]
         raise ValueError(f"{type(item).__name__} at {where} is not a JSON value")
 
-    return json.dumps(plain(value, "$"), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    text = json.dumps(plain(value, "$"), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    text.encode("utf-8")  # a lone surrogate raises here, not in the transport
+    return text
+
+
+def _short(text: str) -> str:
+    return text if len(text) <= MAX_MESSAGE else text[:MAX_MESSAGE] + "..."
+
+
+def error_reply(error: BaseException, limit: int = MAX_RESULT_BYTES) -> str:
+    """The error as JSON text of at most ``limit`` bytes."""
+
+    record = error_record(error)
+    record["message"] = _short(record["message"]).encode("utf-8", "replace").decode("utf-8")
+    text = dumps({"error": record})
+    if len(text.encode("utf-8")) > limit:
+        message = record["message"].encode("ascii", "replace").decode("ascii")[:max(limit // 4, 100)]
+        text = dumps({"error": {"code": record["code"][:64], "message": message}})
+    return text
 
 
 def error_record(error: BaseException) -> dict[str, Any]:
@@ -69,24 +89,27 @@ class Host:
     def __init__(self, loaders: Mapping[str, Callable[[], Any]], roots: Roots, *, max_result_bytes: int = MAX_RESULT_BYTES) -> None:
         self._loaders = dict(loaders)
         self._roots = roots
-        self._limit = int(max_result_bytes)
+        self.limit = int(max_result_bytes)
         self._providers: dict[str, Provider] = {}
         self._broken: dict[str, str] = {}
         self._sessions: dict[str, Any] = {}
-        self._lock = RLock()
-        # A session is used by one call at a time; other domains stay available.
+        # A session is used by one call at a time; other domains stay available,
+        # also while a provider is loading.
+        self._load_locks = {name: RLock() for name in self._loaders}
         self._domain_locks = {name: RLock() for name in self._loaders}
+        # "The file does not exist yet" must still hold when it is written.
+        self._write_lock = RLock()
 
     @property
     def domains(self) -> tuple[str, ...]:
         return tuple(self._loaders)
 
     def provider(self, domain: str) -> Provider:
-        with self._lock:
+        if domain not in self._loaders:
+            raise HostError("UNKNOWN_DOMAIN", f"no domain {_short(repr(domain))}", details={"domains": list(self._loaders)})
+        with self._load_locks[domain]:
             if domain in self._broken:
                 raise HostError("DOMAIN_UNAVAILABLE", f"{domain}: {self._broken[domain]}")
-            if domain not in self._loaders:
-                raise HostError("UNKNOWN_DOMAIN", f"no domain {domain!r}", details={"domains": list(self._loaders)})
             if domain not in self._providers:
                 try:
                     self._providers[domain] = check_provider(domain, self._loaders[domain]())
@@ -106,7 +129,7 @@ class Host:
         provider = self.provider(domain)
         if short not in provider.operations:
             near = get_close_matches(short, provider.operations, n=5, cutoff=0.4)
-            raise HostError("UNKNOWN_OPERATION", f"no operation {name!r}",
+            raise HostError("UNKNOWN_OPERATION", f"no operation {_short(name)!r}",
                             details={"similar": [f"{domain}.{item}" for item in near]})
         return provider.operations[short]
 
@@ -169,7 +192,14 @@ class Host:
         return made
 
     def call(self, name: object, arguments: object = None, *, reading: bool | None = None) -> Any:
-        """Validate and run one operation.  ``reading`` is the kind of tool used."""
+        return json.loads(self.call_text(name, arguments, reading=reading))
+
+    def call_text(self, name: object, arguments: object = None, *, reading: bool | None = None) -> str:
+        """Validate and run one operation; return its reply as JSON text.
+
+        ``reading`` is the kind of tool used.  The text is made while the domain
+        is locked, so a later call cannot change a reply on its way out.
+        """
 
         item = self.operation(name)
         if reading is not None and reading != (item.effect == "read"):
@@ -179,23 +209,26 @@ class Host:
             raise HostError("WRITE_DISABLED", "writing files is off; start the server with --allow-write")
         arguments = {} if arguments is None else arguments
         self._validate(item, arguments)
-        with self._domain_locks[item.domain]:
+        changed = item.effect != "read"
+        with self._domain_locks[item.domain], self._write_lock if item.effect == "write" else nullcontext():
             session = self._sessions.get(item.domain)
             if session is None:
                 session = self._sessions[item.domain] = self.provider(item.domain).open(self._roots.context())
             result = session.call(item.name, arguments)
-            changed = item.effect != "read"
             try:
                 text = dumps(result)
             except ValueError as error:
-                raise HostError("BAD_RESULT", f"{item.full_name} returned an invalid result: {error}",
-                                details={"operation_was_done": changed}) from error
-        size = len(text.encode("utf-8"))
-        if size > self._limit:
-            raise HostError("RESULT_TOO_LARGE", f"the result is {size} bytes; the limit is {self._limit}. "
-                            "Ask for fewer items or less detail" + (". The operation itself was done; do not repeat it" if changed else ""),
-                            details={"operation_was_done": changed})
-        return result
+                _log.error("%s returned an invalid result: %s", item.full_name, error)
+                code, problem = "BAD_RESULT", f"{item.full_name} returned an invalid result: {_short(str(error))}"
+            else:
+                size = len(text.encode("utf-8"))
+                if size <= self.limit:
+                    return text
+                code, problem = "RESULT_TOO_LARGE", f"the result is {size} bytes; the limit is {self.limit}"
+        if changed:
+            # Not an error: the caller would repeat an edit that was made.
+            return dumps({"operation_was_done": True, "reply_omitted": problem + ". Do not repeat the operation; read the state instead"})
+        raise HostError(code, problem + (". Ask for fewer items or less detail" if code == "RESULT_TOO_LARGE" else ""))
 
     @staticmethod
     def _validate(item: Operation, arguments: object) -> None:
@@ -206,8 +239,7 @@ class Host:
         errors = sorted(item.validator.iter_errors(arguments), key=lambda error: list(map(str, error.absolute_path)))
         if errors:
             problems = [f"{error.json_path}: {error.message[:300]}" for error in errors[:5]]
-            raise HostError("BAD_ARGUMENTS", "; ".join(problems),
-                            details={"hint": f"any_describe(['{item.full_name}']) gives the argument schema"})
+            raise HostError("BAD_ARGUMENTS", "; ".join(problems), details={"operation": item.full_name})
 
     def close(self) -> None:
         for name, session in list(self._sessions.items()):
