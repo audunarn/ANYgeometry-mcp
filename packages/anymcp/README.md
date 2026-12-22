@@ -58,7 +58,7 @@ The server speaks MCP over standard input and output. Most clients take this for
 | `--domains a,b` | Offer only these domains. |
 | `--tools compact` | Default: four tools for everything, see below. |
 | `--tools direct` | One typed tool per operation, named `domain__operation`. |
-| `--max-result-bytes N` | Largest result; a larger one is refused with advice to page. |
+| `--max-result-bytes N` | Largest result; a larger one is refused with advice to page. At least 1000. |
 | `--provider DOMAIN=module:callable` | Add a provider that is not installed as an entry point. |
 
 ## Four tools
@@ -81,7 +81,7 @@ the `path` of the argument at fault. Results are compact JSON.
 
 ## Write a provider
 
-A provider needs no import from `anymcp` and none from an MCP or LLM package:
+A provider and its package import neither `anymcp` nor an MCP or LLM package:
 
 ```python
 class Provider:
@@ -148,5 +148,6 @@ example = "example.mcp_provider:provider"
   it, such as the user material library. The caller cannot choose those.
 - The path check protects against mistakes by a model. It is not a sandbox for hostile
   code running as the same user, or against files that another program replaces during a call.
+- Paths are full, or relative to a root, and contain no `..`.
 - Cancelling a call stops it only while it waits. ANYfem's long work runs as jobs, which
   `fem.cancel_job` stops.

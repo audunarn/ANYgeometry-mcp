@@ -70,7 +70,7 @@ def test_unknown_operation_suggests_a_name():
 
 
 def test_a_too_large_result_of_a_read_is_refused():
-    host = make(max_result_bytes=100)
+    host = make(max_result_bytes=1000)
     assert refused(host.call, "fake.long_text").code == "RESULT_TOO_LARGE"
 
 
@@ -334,3 +334,47 @@ def test_the_readme_example_conforms(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")]))
     assert check_target("example", "readme_example:provider") == []
+
+
+# -- round 2 ----------------------------------------------------------------
+def test_a_cyclic_reply_of_an_edit_is_reported_as_done():
+    host = make()
+    assert host.call("fake.cyclic")["operation_was_done"] is True
+    assert host.call("fake.state") == {"value_m": 1.0}
+
+
+def test_the_byte_limit_leaves_room_for_every_fallback():
+    assert "1000" in str(refused(make, max_result_bytes=999))
+    tools = Tools(make(max_result_bytes=1000))
+    made = tools.call("any_read", {"operation": "fake.fail", "arguments": {"kind": "odd path"}})
+    assert json.loads(made.content[0].text)["error"]["code"] == "TYPED"
+
+
+def test_a_number_no_float_can_hold_is_refused():
+    assert refused(make().call, "fake.set_value", {"value": 10**400}).code == "BAD_ARGUMENTS"
+    assert refused(make().call, "fake.set_value", {"value": {"deep": [-(10**400)]}}).code == "BAD_ARGUMENTS"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows path rules")
+@pytest.mark.parametrize("path", ["\\a.txt", "/a.txt"])
+def test_a_rooted_path_without_a_drive_is_refused(tmp_path, path):
+    (tmp_path / "a.txt").write_text("x")
+    assert refused(Roots((tmp_path.anchor,)).resolve_read, path).code == "BAD_PATH"
+
+
+def test_dots_inside_the_root_are_refused(tmp_path):
+    # With a link, "link/../a.txt" is another file for the system than in the text.
+    (tmp_path / "a.txt").write_text("x")
+    (tmp_path / "sub").mkdir()
+    roots = Roots((tmp_path,))
+    assert refused(roots.resolve_read, "sub/../a.txt").code == "BAD_PATH"
+    assert refused(roots.resolve_read, "../a.txt").code == "OUTSIDE_ROOT"
+    assert roots.resolve_read("./a.txt").read_text() == "x"
+
+
+def test_a_schema_cannot_choose_another_dialect():
+    raw = fake_provider.Provider()
+    raw.operations = ({**raw.operations[0], "input_schema": {**raw.operations[0]["input_schema"], "properties": {
+        "n": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "description": "n"}}}},)
+    with pytest.raises(ContractError, match="schema"):
+        check_provider("fake", raw)

@@ -39,7 +39,7 @@ def check_target(domain: str, target: str) -> list[str]:
     else:
         found = json.loads(lazy.stdout.strip().splitlines()[-1])
         if found["forbidden"]:
-            problems.append(f"the provider imports {', '.join(found['forbidden'])}; a provider is plain data and needs neither")
+            problems.append(f"loading the provider imports {', '.join(found['forbidden'])}; neither it nor its package may need them")
         # What the package's own __init__ imports is its own choice.
         if found["eager"]:
             problems.append(f"listing operations imports {', '.join(found['eager'])}; import them in open() or call()")

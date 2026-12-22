@@ -87,3 +87,49 @@ def test_printing_while_loading_or_closing_stays_out_of_the_protocol():
         finally:
             child.kill()
         assert out == "" and "factory banner" in err and "closing banner" in err, mode
+
+
+def test_a_cancelled_write_that_waits_for_another_domain_never_runs(tmp_path):
+    base = _server("provider", "--root", str(tmp_path), "--allow-write")
+    base.args[base.args.index("fake")] = "fake,other"
+    base.args += ["--provider", "other=fake_provider:other"]
+
+    async def run():
+        with anyio.fail_after(60):
+            async with stdio_client(base) as (read, write), ClientSession(read, write) as client:
+                await client.initialize()
+
+                async def save(operation, path):
+                    return await client.call_tool("any_run", {"operation": operation, "arguments": {"path": path}})
+
+                await client.call_tool("any_read", {"operation": "other.state"})
+                async with anyio.create_task_group() as group:
+                    group.start_soon(save, "fake.very_slow_save", "first.txt")
+                    await anyio.sleep(1)
+                    with anyio.move_on_after(0.5) as scope:
+                        await save("other.save", "second.txt")
+                    assert scope.cancelled_caught
+                await client.call_tool("any_read", {"operation": "other.state"})
+
+    anyio.run(run)
+    assert (tmp_path / "first.txt").exists() and not (tmp_path / "second.txt").exists()
+
+
+def test_many_descriptions_of_a_slow_domain_do_not_stop_a_loaded_one():
+    base = _server("provider")
+    base.args[base.args.index("fake")] = "fake,slow"
+    base.args += ["--provider", "slow=fake_provider:slow_to_load"]
+
+    async def run():
+        with anyio.fail_after(60):
+            async with stdio_client(base) as (read, write), ClientSession(read, write) as client:
+                await client.initialize()
+                await client.call_tool("any_read", {"operation": "fake.state"})
+                async with anyio.create_task_group() as group:
+                    for _ in range(20):
+                        group.start_soon(client.call_tool, "any_describe", {"names": ["slow"]})
+                    await anyio.sleep(0.5)
+                    with anyio.fail_after(3):
+                        await client.call_tool("any_read", {"operation": "fake.state"})
+
+    anyio.run(run)

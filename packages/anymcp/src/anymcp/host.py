@@ -17,6 +17,7 @@ from .paths import Roots
 MAX_RESULT_BYTES = 60_000
 MAX_DESCRIBE = 12
 MAX_MESSAGE = 2_000
+MIN_RESULT_BYTES = 1_000
 _log = logging.getLogger("anymcp")
 
 
@@ -50,6 +51,22 @@ def dumps(value: object) -> str:
     return text
 
 
+def _check_size(value: object) -> None:
+    """Refuse an integer that no float can hold; it would break any later calculation."""
+
+    if isinstance(value, int):
+        try:
+            float(value)
+        except OverflowError:
+            raise ValueError("a number is too large") from None
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            _check_size(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _check_size(item)
+
+
 def _short(text: str) -> str:
     return text if len(text) <= MAX_MESSAGE else text[:MAX_MESSAGE] + "..."
 
@@ -58,7 +75,9 @@ def error_reply(error: BaseException, limit: int = MAX_RESULT_BYTES) -> str:
     """The error as JSON text of at most ``limit`` bytes."""
 
     record = error_record(error)
-    record["message"] = _short(record["message"]).encode("utf-8", "replace").decode("utf-8")
+    for key in ("code", "message", "path"):
+        if key in record:
+            record[key] = _short(record[key]).encode("utf-8", "replace").decode("utf-8")
     text = dumps({"error": record})
     if len(text.encode("utf-8")) > limit:
         message = record["message"].encode("ascii", "replace").decode("ascii")[:max(limit // 4, 100)]
@@ -90,6 +109,8 @@ class Host:
         self._loaders = dict(loaders)
         self._roots = roots
         self.limit = int(max_result_bytes)
+        if self.limit < MIN_RESULT_BYTES:
+            raise ValueError(f"the result limit must be at least {MIN_RESULT_BYTES} bytes")
         self._providers: dict[str, Provider] = {}
         self._broken: dict[str, str] = {}
         self._sessions: dict[str, Any] = {}
@@ -194,10 +215,12 @@ class Host:
     def call(self, name: object, arguments: object = None, *, reading: bool | None = None) -> Any:
         return json.loads(self.call_text(name, arguments, reading=reading))
 
-    def call_text(self, name: object, arguments: object = None, *, reading: bool | None = None) -> str:
+    def call_text(self, name: object, arguments: object = None, *, reading: bool | None = None,
+                  before_start: Callable[[], object] = lambda: None) -> str:
         """Validate and run one operation; return its reply as JSON text.
 
-        ``reading`` is the kind of tool used.  The text is made while the domain
+        ``reading`` is the kind of tool used.  ``before_start`` runs when all
+        waiting is over and may raise to give the call up.  The text is made while the domain
         is locked, so a later call cannot change a reply on its way out.
         """
 
@@ -211,13 +234,14 @@ class Host:
         self._validate(item, arguments)
         changed = item.effect != "read"
         with self._domain_locks[item.domain], self._write_lock if item.effect == "write" else nullcontext():
+            before_start()
             session = self._sessions.get(item.domain)
             if session is None:
                 session = self._sessions[item.domain] = self.provider(item.domain).open(self._roots.context())
             result = session.call(item.name, arguments)
             try:
                 text = dumps(result)
-            except ValueError as error:
+            except (ValueError, RecursionError) as error:
                 _log.error("%s returned an invalid result: %s", item.full_name, error)
                 code, problem = "BAD_RESULT", f"{item.full_name} returned an invalid result: {_short(str(error))}"
             else:
@@ -234,7 +258,8 @@ class Host:
     def _validate(item: Operation, arguments: object) -> None:
         try:
             dumps(arguments)
-        except ValueError as error:
+            _check_size(arguments)
+        except (ValueError, RecursionError) as error:
             raise HostError("BAD_ARGUMENTS", str(error)) from error
         errors = sorted(item.validator.iter_errors(arguments), key=lambda error: list(map(str, error.absolute_path)))
         if errors:

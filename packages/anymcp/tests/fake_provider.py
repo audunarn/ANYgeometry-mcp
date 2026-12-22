@@ -50,6 +50,10 @@ class Session:
             raise ValueError("thickness must be positive")
         if kind == "nan":
             return {"x": float("nan")}
+        if kind == "odd path":
+            error = ValueError("typed")
+            error.code, error.path = "TYPED", "\ud800"
+            raise error
         if kind == "long":
             raise ValueError("long " * 5000)
         raise RuntimeError("defect")
@@ -63,11 +67,23 @@ class Session:
         return {"label": "\ud800"}
 
     def do_long_text(self):
-        return "x" * 200
+        return "x" * 2000
 
     def do_wait(self):
         time.sleep(3)
         return {"done": True}
+
+    def do_cyclic(self):
+        self.value += 1
+        made = []
+        made.append(made)
+        return made
+
+    def do_very_slow_save(self, path):
+        target = self.context["resolve_write"](path, False)
+        time.sleep(4)
+        target.write_text("x")
+        return {"saved": path}
 
     def do_live(self):
         return self.__dict__.setdefault("live", {"value": self.value})
@@ -98,8 +114,10 @@ class Provider:
         {"name": "big", "summary": "Return much text", "effect": "edit",
          "input_schema": _schema({"size": {"type": "integer", "description": "characters"}}, ["size"])},
         {"name": "surrogate", "summary": "Edit, then reply with text that is not valid", "effect": "edit", "input_schema": _schema()},
-        {"name": "long_text", "summary": "Reply with 200 characters", "effect": "read", "input_schema": _schema()},
+        {"name": "long_text", "summary": "Reply with 2000 characters", "effect": "read", "input_schema": _schema()},
         {"name": "wait", "summary": "Take a while", "effect": "compute", "input_schema": _schema()},
+        {"name": "cyclic", "summary": "Edit, then reply with a list that holds itself", "effect": "edit", "input_schema": _schema()},
+        {"name": "very_slow_save", "summary": "Write after a long wait", "effect": "write", "input_schema": _schema({"path": TEXT}, ["path"])},
         {"name": "live", "summary": "Reply with an object the session keeps changing", "effect": "read", "input_schema": _schema()},
         {"name": "slow_save", "summary": "Check, wait, then write", "effect": "write", "input_schema": _schema({"path": TEXT}, ["path"])},
         {"name": "read_text", "summary": "Read a text file", "effect": "read", "input_schema": _schema({"path": TEXT}, ["path"])},
@@ -138,12 +156,21 @@ def hosted():
 
 
 def chatty():
-    print("factory banner", flush=True)
+    print("factory banner")
 
     class Loud(Session):
         def close(self):
-            print("closing banner", flush=True)
+            print("closing banner")
 
     made = Provider()
     made.open = Loud
     return made
+
+
+def other():
+    return named("other")
+
+
+def slow_to_load():
+    time.sleep(6)
+    return named("slow")

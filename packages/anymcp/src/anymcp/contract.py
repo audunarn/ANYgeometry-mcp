@@ -62,6 +62,12 @@ def _line(value: object, what: str, limit: int) -> str:
     return value
 
 
+def _holds_key(value: object, key: str) -> bool:
+    if isinstance(value, Mapping):
+        return key in value or any(_holds_key(item, key) for item in value.values())
+    return isinstance(value, (list, tuple)) and any(_holds_key(item, key) for item in value)
+
+
 def _operation(domain: str, raw: object) -> Operation:
     if not isinstance(raw, Mapping) or set(raw) != _OPERATION_KEYS:
         raise ContractError(f"{domain}: an operation must have exactly the keys {sorted(_OPERATION_KEYS)}")
@@ -81,6 +87,8 @@ def _operation(domain: str, raw: object) -> Operation:
         Draft202012Validator.check_schema(schema)
     except SchemaError as error:
         raise ContractError(f"{where}: invalid input_schema: {error.message}") from error
+    if _holds_key(schema, "$schema"):
+        raise ContractError(f"{where}: input_schema must not name a $schema; it is JSON Schema 2020-12")
     return Operation(domain, name, _line(raw["summary"], f"{where}: summary", MAX_SUMMARY),
                      raw["effect"], schema, _Validator(schema))
 

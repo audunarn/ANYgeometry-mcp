@@ -31,19 +31,22 @@ class Roots:
             raise PathRefused("NO_ROOT", "file access is off; start the server with --root FOLDER")
         text = os.fspath(path)
         drive, tail = os.path.splitdrive(text)
-        if drive and not tail.startswith(("/", "\\")):
-            raise PathRefused("BAD_PATH", "'C:name' depends on the current folder of the drive; give a full or relative path")
+        if os.name == "nt" and bool(drive) != tail.startswith(("/", "\\")):
+            raise PathRefused("BAD_PATH", "'C:name' and '\\name' depend on the current drive or folder; give a full or relative path")
         for root in self.roots:
             # Decide on the text first.  Touching an outside path is already an
             # access; on Windows a network path would contact its server.
             joined = Path(os.path.normpath(os.path.join(root, text)))
             if not joined.is_relative_to(root):
                 continue
+            if ".." in Path(text).parts:
+                # After a link the system and the text disagree on what ".." is.
+                raise PathRefused("BAD_PATH", "give the path without '..'")
             relative = joined.relative_to(root)
             if any(":" in part for part in relative.parts):
                 raise PathRefused("BAD_PATH", "the path contains ':'")
             # Device names (NUL, COM1) and names whose end Windows drops.
-            if hasattr(os.path, "isreserved") and os.path.isreserved(str(relative)):
+            if os.name == "nt" and os.path.isreserved(str(relative)):
                 raise PathRefused("BAD_PATH", "the path contains a name that Windows reserves")
             resolved = _resolved(joined)
             # Exact comparison: a Windows folder can be case-sensitive, and

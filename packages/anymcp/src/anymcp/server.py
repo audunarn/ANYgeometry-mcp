@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 import logging
+import sys
 from typing import Any
 
 import anyio
@@ -82,15 +83,16 @@ class Tools:
             self.tools = tuple(made)
             self.instructions = "SI units unless stated. Never invent engineering values: ask the user.\n" + "\n".join(guides)
 
-    def call(self, name: str, arguments: Mapping[str, Any] | None) -> types.CallToolResult:
+    def call(self, name: str, arguments: Mapping[str, Any] | None,
+             before_start: Callable[[], object] = lambda: None) -> types.CallToolResult:
         arguments = dict(arguments or {})
         try:
             if self.mode == "direct":
                 if name not in self._direct:
                     raise HostError("UNKNOWN_TOOL", f"no tool {name!r}")
-                text = self.host.call_text(self._direct[name], arguments)
+                text = self.host.call_text(self._direct[name], arguments, before_start=before_start)
             else:
-                text = self._compact(name, arguments)
+                text = self._compact(name, arguments, before_start)
             failed = False
         except Exception as error:
             if error_record(error)["code"] == "INTERNAL":
@@ -106,7 +108,7 @@ class Tools:
         domain = operation.partition(".")[0] if isinstance(operation, str) else None
         return domain if domain in self.host.domains else None
 
-    def _compact(self, name: str, arguments: dict[str, Any]) -> str:
+    def _compact(self, name: str, arguments: dict[str, Any], before_start: Callable[[], object]) -> str:
         tool = next((item for item in COMPACT_TOOLS if item.name == name), None)
         if tool is None:
             raise HostError("UNKNOWN_TOOL", f"no tool {name!r}")
@@ -116,7 +118,8 @@ class Tools:
         if problem is not None:
             raise HostError("BAD_ARGUMENTS", f"{problem.json_path}: {problem.message[:300]}")
         if name in ("any_read", "any_run"):
-            return self.host.call_text(arguments["operation"], arguments.get("arguments"), reading=name == "any_read")
+            return self.host.call_text(arguments["operation"], arguments.get("arguments"), reading=name == "any_read",
+                                       before_start=before_start)
         text = dumps(self.host.find(arguments.get("query", ""), arguments.get("domain")) if name == "any_find"
                      else self.host.describe(arguments["names"]))
         if len(text.encode("utf-8")) > self.host.limit:
@@ -124,11 +127,22 @@ class Tools:
         return text
 
 
+def _refuse_if_cancelled() -> None:
+    try:
+        anyio.from_thread.check_cancelled()
+    except BaseException:
+        # A plain refusal: raising the cancellation itself out of a worker
+        # thread would end the server.  The client no longer reads the reply.
+        raise HostError("CANCELLED", "cancelled before it started") from None
+
+
 def build_server(tools: Tools) -> Server:
     # Calls to one domain queue here and not in a worker thread, so that they
     # take no thread from other domains and a cancelled one never starts.
     queues = {domain: anyio.Lock() for domain in tools.host.domains}
-    threads = anyio.CapacityLimiter(len(queues) + 8)
+    # At most one call runs per domain, so this always leaves a thread for each.
+    running = anyio.CapacityLimiter(len(queues) + 1)
+    looking = anyio.CapacityLimiter(4)
 
     async def list_tools(_context: Any, _params: Any) -> types.ListToolsResult:
         return types.ListToolsResult(tools=list(tools.tools))
@@ -137,7 +151,8 @@ def build_server(tools: Tools) -> Server:
         # Engineering calls block; keep the protocol loop free to answer.
         domain = tools.domain(params.name, params.arguments)
         async with queues[domain] if domain else nullcontext():
-            return await anyio.to_thread.run_sync(tools.call, params.name, params.arguments, limiter=threads)
+            return await anyio.to_thread.run_sync(tools.call, params.name, params.arguments, _refuse_if_cancelled,
+                                                  limiter=running if domain else looking)
 
     return Server("anymcp", version=__version__, instructions=tools.instructions,
                   on_list_tools=list_tools, on_call_tool=call_tool)
@@ -154,5 +169,7 @@ def serve(host: Host, mode: str = "compact") -> None:
                 await server.run(read, write, server.create_initialization_options())
             finally:
                 host.close()
+                # Text still in the buffer would come out after the pipes are back.
+                sys.stdout.flush()
 
     anyio.run(run)
