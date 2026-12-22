@@ -17,12 +17,44 @@ module, _, attribute = sys.argv[1].partition(":")
 import_module(module.partition(".")[0])
 before = set(sys.modules)
 provider = getattr(import_module(module), attribute)()
-list(provider.operations)
+operations = list(provider.operations)
 def tops(names):
     return {name.partition(".")[0] for name in names}
-print(json.dumps({"forbidden": sorted(tops(sys.modules) & {"mcp", "anymcp"}),
-                  "eager": sorted(tops(set(sys.modules) - before) & {"numpy", "scipy", "h5py", "xarray"})}))
+eager = sorted(tops(set(sys.modules) - before) & {"numpy", "scipy", "h5py", "xarray"})
+# Then use it as the host does.  Only the imports count here: the host reports
+# what the calls themselves do wrong.
+def no_files(*_arguments, **_options):
+    raise ValueError("no files in this check")
+try:
+    session = provider.open({"resolve_read": no_files, "resolve_write": no_files})
+    for item in operations:
+        if item["effect"] == "read" and not item["input_schema"].get("required"):
+            try:
+                session.call(item["name"], {})
+            except Exception:
+                pass
+    session.close()
+except Exception:
+    pass
+print()
+print("ANYMCP-CHECK " + json.dumps({"forbidden": sorted(tops(sys.modules) & {"mcp", "anymcp"}), "eager": eager}))
 """
+
+
+def _imports_host(module: str) -> bool:
+    """True if the provider's source imports the host or an MCP library anywhere."""
+
+    import ast
+    from importlib.util import find_spec
+
+    spec = find_spec(module)
+    if spec is None or not spec.origin or not spec.origin.endswith(".py"):
+        return False
+    with open(spec.origin, "rb") as stream:
+        tree = ast.parse(stream.read())
+    names = [alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names]
+    names += [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and not node.level]
+    return any(name.partition(".")[0] in ("mcp", "anymcp") for name in names)
 
 
 def check_target(domain: str, target: str) -> list[str]:
@@ -37,9 +69,12 @@ def check_target(domain: str, target: str) -> list[str]:
     if lazy.returncode:
         problems.append(f"fresh import failed: {lazy.stderr.strip()[-500:]}")
     else:
-        found = json.loads(lazy.stdout.strip().splitlines()[-1])
+        line = next(item for item in lazy.stdout.splitlines() if item.startswith("ANYMCP-CHECK "))
+        found = json.loads(line.partition(" ")[2])
+        if not found["forbidden"] and _imports_host(target.partition(":")[0]):
+            problems.append("the provider's source imports mcp or anymcp; neither it nor its package may need them")
         if found["forbidden"]:
-            problems.append(f"loading the provider imports {', '.join(found['forbidden'])}; neither it nor its package may need them")
+            problems.append(f"loading or using the provider imports {', '.join(found['forbidden'])}; neither it nor its package may need them")
         # What the package's own __init__ imports is its own choice.
         if found["eager"]:
             problems.append(f"listing operations imports {', '.join(found['eager'])}; import them in open() or call()")

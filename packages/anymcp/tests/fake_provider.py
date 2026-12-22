@@ -165,12 +165,6 @@ def named(domain):
     return made
 
 
-def hosted():
-    import anymcp  # noqa: F401
-
-    return Provider()
-
-
 def _native(text):
     import ctypes
 

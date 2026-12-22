@@ -4,8 +4,10 @@ import json
 import os
 from pathlib import Path
 import sys
+from functools import partial
 
 import anyio
+import pytest
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
@@ -158,3 +160,31 @@ def test_a_write_that_waits_for_another_domain_does_not_block_reads(tmp_path):
 
     anyio.run(run)
     assert (tmp_path / "first.txt").exists() and (tmp_path / "second.txt").exists()
+
+
+@pytest.mark.parametrize("domain, factory, loaded", [("other", "other", True), ("slow", "slow_to_load", False)])
+def test_a_save_holds_the_state_at_the_time_it_was_sent(tmp_path, domain, factory, loaded):
+    base = _server("provider", "--root", str(tmp_path), "--allow-write")
+    base.args[base.args.index("fake")] = f"fake,{domain}"
+    base.args += ["--provider", f"{domain}=fake_provider:{factory}"]
+
+    async def run():
+        with anyio.fail_after(60):
+            async with stdio_client(base) as (read, write), ClientSession(read, write) as client:
+                await client.initialize()
+
+                async def call(operation, **arguments):
+                    await client.call_tool("any_run", {"operation": operation, "arguments": arguments})
+
+                if loaded:
+                    await call(f"{domain}.set_value", value=10)
+                async with anyio.create_task_group() as group:
+                    group.start_soon(partial(call, "fake.very_slow_save", path="first.txt"))
+                    await anyio.sleep(0.5)
+                    if not loaded:
+                        group.start_soon(partial(call, f"{domain}.set_value", value=10))
+                    group.start_soon(partial(call, f"{domain}.save", path="second.txt"))
+                    group.start_soon(partial(call, f"{domain}.set_value", value=20))
+
+    anyio.run(run)
+    assert float((tmp_path / "second.txt").read_text()) == 10

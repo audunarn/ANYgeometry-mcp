@@ -33,7 +33,8 @@ class Roots:
         drive, tail = os.path.splitdrive(text)
         if os.name == "nt" and bool(drive) != tail.startswith(("/", "\\")):
             raise PathRefused("BAD_PATH", "'C:name' and '\\name' depend on the current drive or folder; give a full or relative path")
-        if tail.endswith(("/", "\\") if os.name == "nt" else "/"):
+        last = (tail.replace("\\", "/") if os.name == "nt" else tail).rpartition("/")[2]
+        if last in ("", "."):  # normpath would drop it and leave a file's name
             raise PathRefused("BAD_PATH", "the path names a folder, not a file")
         for root in self.roots:
             # Decide on the text first.  Touching an outside path is already an

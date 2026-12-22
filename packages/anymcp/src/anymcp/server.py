@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from contextlib import nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager, nullcontext
 import logging
 import os
 from typing import Any
@@ -108,12 +108,12 @@ class Tools:
         domain = operation.partition(".")[0] if isinstance(operation, str) else None
         return domain if domain in self.host.domains else None
 
-    def writes(self, name: str, arguments: Mapping[str, Any] | None) -> bool:
+    def effect(self, name: str, arguments: Mapping[str, Any] | None) -> str:
         operation = self._direct.get(name) if self.mode == "direct" else (arguments or {}).get("operation")
         try:
-            return self.host.operation(operation).effect == "write"
+            return self.host.operation(operation).effect
         except HostError:
-            return False  # the call itself gives the refusal
+            return "read"  # the call itself gives the refusal
 
     def _compact(self, name: str, arguments: dict[str, Any], before_start: Callable[[], object]) -> str:
         tool = next((item for item in COMPACT_TOOLS if item.name == name), None)
@@ -143,14 +143,63 @@ def _refuse_if_cancelled() -> None:
         raise HostError("CANCELLED", "cancelled before it started") from None
 
 
+class _Turn:
+    def __init__(self, domain: str) -> None:
+        self.domain, self.effect, self.running, self.start = domain, None, False, anyio.Event()
+
+
+class Turns:
+    """Whose turn it is: one call at a time in a domain, one write in the server.
+
+    The calls of a domain run in the order they arrived, so that a save holds
+    what the client had done when it asked for it.  Only a read may pass, and
+    only saves: they change nothing that it reads, and may wait for another
+    domain's save.
+    """
+
+    def __init__(self) -> None:
+        self._turns: list[_Turn] = []  # in order of arrival
+
+    @asynccontextmanager
+    async def take(self, domain: str, look_up: Callable[[], Awaitable[str]]) -> AsyncIterator[None]:
+        # Take the place first: looking up the effect may load the domain.
+        turn = _Turn(domain)
+        self._turns.append(turn)
+        try:
+            turn.effect = await look_up()
+            self._start()
+            await turn.start.wait()
+            yield
+        finally:
+            self._turns.remove(turn)
+            self._start()
+
+    def _start(self) -> None:
+        # No await in here, so every decision sees one consistent list.
+        busy = {turn.domain for turn in self._turns if turn.running}
+        writing = any(turn.running and turn.effect == "write" for turn in self._turns)
+        passed: dict[str, set[str | None]] = {}
+        for turn in self._turns:
+            if turn.running:
+                continue
+            ahead = passed.setdefault(turn.domain, set())
+            free = turn.effect is not None and turn.domain not in busy and not (turn.effect == "write" and writing)
+            if free and (not ahead or (turn.effect == "read" and ahead == {"write"})):
+                turn.running = True
+                turn.start.set()
+                busy.add(turn.domain)
+                writing = writing or turn.effect == "write"
+            else:
+                ahead.add(turn.effect)
+
+
 def build_server(tools: Tools) -> Server:
-    # Calls to one domain queue here and not in a worker thread, so that they
-    # take no thread from other domains and a cancelled one never starts.
-    queues = {domain: anyio.Lock() for domain in tools.host.domains}
+    # Calls wait here and not in a worker thread, so that they take no thread
+    # from other domains and a cancelled one never starts.
+    turns = Turns()
     # At most one call runs per domain, so this always leaves a thread for each.
-    running = anyio.CapacityLimiter(len(queues) + 1)
+    running = anyio.CapacityLimiter(len(tools.host.domains) + 1)
     looking = anyio.CapacityLimiter(40)
-    writing = anyio.Lock()
 
     async def list_tools(_context: Any, _params: Any) -> types.ListToolsResult:
         return types.ListToolsResult(tools=list(tools.tools))
@@ -158,13 +207,13 @@ def build_server(tools: Tools) -> Server:
     async def call_tool(_context: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         # Engineering calls block; keep the protocol loop free to answer.
         domain = tools.domain(params.name, params.arguments)
-        writes = False
-        if domain:
-            if not tools.host.loaded(domain):
-                await anyio.to_thread.run_sync(tools.writes, params.name, params.arguments, limiter=looking)
-            writes = tools.writes(params.name, params.arguments)
-        # A write waits for other writes first, and only then takes its domain.
-        async with writing if writes else nullcontext(), queues[domain] if domain else nullcontext():
+
+        async def effect() -> str:
+            if domain and not tools.host.loaded(domain):
+                return await anyio.to_thread.run_sync(tools.effect, params.name, params.arguments, limiter=looking)
+            return tools.effect(params.name, params.arguments)
+
+        async with turns.take(domain, effect) if domain else nullcontext():
             return await anyio.to_thread.run_sync(tools.call, params.name, params.arguments, _refuse_if_cancelled,
                                                   limiter=running if domain else looking)
 

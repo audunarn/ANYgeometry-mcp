@@ -149,5 +149,6 @@ example = "example.mcp_provider:provider"
 - The path check protects against mistakes by a model. It is not a sandbox for hostile
   code running as the same user, or against files that another program replaces during a call.
 - Paths are full, or relative to a root, and contain no `..`.
+- The calls of one domain run in the order they arrive; only a read may pass a save that waits.
 - Cancelling a call stops it only while it waits. ANYfem's long work runs as jobs, which
   `fem.cancel_job` stops.

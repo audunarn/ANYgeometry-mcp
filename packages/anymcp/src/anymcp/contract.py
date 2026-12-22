@@ -62,6 +62,13 @@ def _line(value: object, what: str, limit: int) -> str:
     return value
 
 
+# Where JSON Schema 2020-12 (and the older drafts) holds a schema or a list of
+# schemas, and where it holds schemas under names.  Everything else is data.
+_SCHEMAS = ("items", "prefixItems", "additionalItems", "unevaluatedItems", "contains", "additionalProperties",
+            "unevaluatedProperties", "propertyNames", "contentSchema", "allOf", "anyOf", "oneOf", "not", "if", "then", "else")
+_NAMED_SCHEMAS = ("properties", "patternProperties", "dependentSchemas", "dependencies", "$defs", "definitions")
+
+
 def _names_dialect(schema: object) -> bool:
     """True if a schema, or one inside it, has the keyword ``$schema``."""
 
@@ -69,16 +76,9 @@ def _names_dialect(schema: object) -> bool:
         return any(map(_names_dialect, schema))
     if not isinstance(schema, Mapping):
         return False
-    if "$schema" in schema:
-        return True
-    for key, value in schema.items():
-        if key in ("const", "enum", "default", "examples"):
-            continue  # data, not schemas
-        if key in ("properties", "patternProperties", "dependentSchemas", "$defs", "definitions") and isinstance(value, Mapping):
-            value = list(value.values())  # the keys are names
-        if _names_dialect(value):
-            return True
-    return False
+    named = [schema[key] for key in _NAMED_SCHEMAS if isinstance(schema.get(key), Mapping)]
+    return "$schema" in schema or any(_names_dialect(schema.get(key)) for key in _SCHEMAS) or any(
+        _names_dialect(list(group.values())) for group in named)
 
 
 def _operation(domain: str, raw: object) -> Operation:

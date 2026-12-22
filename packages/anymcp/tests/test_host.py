@@ -311,7 +311,9 @@ def test_check_finds_a_forbidden_import_and_a_duplicate_domain(monkeypatch, caps
     from anymcp.cli import main
 
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([os.path.dirname(__file__), os.environ.get("PYTHONPATH", ""), *sys.path]))
-    assert any("anymcp" in problem for problem in check_target("fake", "fake_provider:hosted"))
+    for factory, found in (("hosted", "using the provider imports anymcp"), ("late", "using the provider imports anymcp"),
+                           ("on_demand", "source imports mcp or anymcp")):
+        assert any(found in problem for problem in check_target("fake", f"hosted_provider:{factory}")), factory
 
     class Point:
         name, value = "fake", "fake_provider:provider"
@@ -396,7 +398,7 @@ def test_every_refusal_is_sent_within_the_limit(kind):
     assert made.is_error and len(text.encode()) <= 1000 and json.loads(text)["error"]["code"]
 
 
-@pytest.mark.parametrize("path", ["a.txt/", "a.txt//", "sub/"])
+@pytest.mark.parametrize("path", ["a.txt/", "a.txt//", "sub/", "a.txt/.", "a.txt/./", "a.txt//.", "."])
 def test_a_folder_spelling_is_no_file(tmp_path, path):
     (tmp_path / "a.txt").write_text("x")
     roots = Roots((tmp_path,), allow_write=True)
@@ -409,3 +411,105 @@ def test_an_argument_may_be_called_schema():
     raw.operations = ({**raw.operations[0], "input_schema": {**raw.operations[0]["input_schema"], "properties": {
         "$schema": {"type": "string", "description": "a name", "enum": [{"$schema": "data"}]}}}},)
     assert check_provider("fake", raw)
+
+
+@pytest.mark.parametrize("extra", [
+    {"dependentRequired": {"$schema": ["name"]}}, {"dependentSchemas": {"$schema": {"required": ["name"]}}},
+    {"patternProperties": {"$schema": {"type": "string"}}}, {"x-note": {"$schema": "data"}},
+])
+def test_an_argument_called_schema_may_have_any_rule(extra):
+    raw = fake_provider.Provider()
+    schema = {**raw.operations[0]["input_schema"], **extra}
+    raw.operations = ({**raw.operations[0], "input_schema": schema},)
+    assert check_provider("fake", raw)
+
+
+@pytest.mark.parametrize("inner", [
+    {"$schema": "x"}, {"items": {"$schema": "x"}}, {"anyOf": [{"$schema": "x"}]},
+    {"properties": {"a": {"$schema": "x"}}}, {"not": {"$schema": "x"}},
+])
+def test_a_dialect_inside_a_schema_is_still_refused(inner):
+    raw = fake_provider.Provider()
+    schema = {**raw.operations[0]["input_schema"], "properties": {"a": inner}}
+    raw.operations = ({**raw.operations[0], "input_schema": schema},)
+    with pytest.raises(ContractError):
+        check_provider("fake", raw)
+
+
+# -- the order of calls -------------------------------------------------------
+def _run_turns(plan):
+    """Start (name, domain, effect, seconds) in this order; return the start order and what overlapped."""
+
+    import anyio
+
+    from anymcp.server import Turns
+
+    started, active, overlaps = [], {}, []
+
+    async def run():
+        turns = Turns()
+
+        async def one(name, domain, effect, seconds):
+            async def look_up():
+                await anyio.sleep(0)
+                return effect
+
+            async with turns.take(domain, look_up):
+                started.append(name)
+                overlaps.extend((other, name) for other in active)
+                active[name] = effect
+                await anyio.sleep(seconds)
+                del active[name]
+
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as group:
+                for item in plan:
+                    group.start_soon(one, *item)
+
+    anyio.run(run)
+    return started, overlaps
+
+
+def test_an_edit_does_not_overtake_a_save_that_waits():
+    started, _ = _run_turns([("long", "a", "write", 0.2), ("save", "b", "write", 0), ("edit", "b", "edit", 0)])
+    assert started == ["long", "save", "edit"]
+
+
+def test_a_read_overtakes_only_waiting_saves():
+    started, _ = _run_turns([("long", "a", "write", 0.2), ("save", "b", "write", 0), ("read", "b", "read", 0),
+                             ("edit", "b", "edit", 0), ("late read", "b", "read", 0)])
+    assert started == ["long", "read", "save", "edit", "late read"]
+
+
+def test_writes_run_alone_and_domains_side_by_side():
+    started, overlaps = _run_turns([("w1", "a", "write", 0.1), ("w2", "b", "write", 0.1), ("solve", "c", "compute", 0.3)])
+    assert started == ["w1", "solve", "w2"] and ("w1", "w2") not in overlaps and ("w1", "solve") in overlaps
+
+
+def test_a_cancelled_or_failed_call_gives_its_turn_away():
+    import anyio
+
+    from anymcp.server import Turns
+
+    async def run():
+        turns, seen = Turns(), []
+
+        async def write():
+            return "write"
+
+        async def fail():
+            raise RuntimeError("cannot load")
+
+        with anyio.fail_after(5):
+            async with turns.take("a", write):
+                with anyio.move_on_after(0.05):
+                    async with turns.take("b", write):
+                        seen.append("never")
+                with pytest.raises(RuntimeError):
+                    async with turns.take("b", fail):
+                        seen.append("never")
+            async with turns.take("b", write):
+                seen.append("ran")
+        assert seen == ["ran"]
+
+    anyio.run(run)
