@@ -4,7 +4,7 @@ from fake_provider import Provider, Session
 
 
 def hosted():
-    import anymcp  # noqa: F401
+    import anyxmcp  # noqa: F401
 
     return Provider()
 
@@ -14,7 +14,7 @@ def late():
 
     class Late(Session):
         def __init__(self, context):
-            import anymcp.host  # noqa: F401
+            import anyxmcp.host  # noqa: F401
 
             super().__init__(context)
 
@@ -28,7 +28,7 @@ def on_demand():
 
     class OnDemand(Session):
         def do_set_value(self, value):
-            import anymcp.host  # noqa: F401
+            import anyxmcp.host  # noqa: F401
 
             return super().do_set_value(value)
 

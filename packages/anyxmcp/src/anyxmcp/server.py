@@ -1,4 +1,4 @@
-"""MCP stdio transport over :class:`anymcp.host.Host`."""
+"""MCP stdio transport over :class:`anyxmcp.host.Host`."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from mcp.server.stdio import stdio_server
 from . import __version__
 from .host import Host, HostError, dumps, error_record, error_reply
 
-_log = logging.getLogger("anymcp")
+_log = logging.getLogger("anyxmcp")
 
 INSTRUCTIONS = (
     "Engineering tools for geometry, meshing, finite elements and results. "
@@ -219,7 +219,7 @@ def build_server(tools: Tools) -> Server:
             return await anyio.to_thread.run_sync(tools.call, params.name, params.arguments, _refuse_if_cancelled,
                                                   limiter=running if domain else looking)
 
-    return Server("anymcp", version=__version__, instructions=tools.instructions,
+    return Server("anyxmcp", version=__version__, instructions=tools.instructions,
                   on_list_tools=list_tools, on_call_tool=call_tool)
 
 

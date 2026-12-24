@@ -40,7 +40,7 @@ def with_client(tmp_path, body, *more, domains=DOMAINS):
     providers = [part for name, module in domains.items() for part in ("--provider", f"{name}={module}:provider")]
     server = StdioServerParameters(
         command=sys.executable, env={**os.environ, "PYTHONPATH": path},
-        args=["-m", "anymcp", "serve", "--root", str(tmp_path), "--allow-write", "--domains", ",".join(domains),
+        args=["-m", "anyxmcp", "serve", "--root", str(tmp_path), "--allow-write", "--domains", ",".join(domains),
               *providers, *more])
 
     async def run():

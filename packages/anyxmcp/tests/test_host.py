@@ -7,11 +7,11 @@ import threading
 import pytest
 
 import fake_provider
-from anymcp.check import check_target
-from anymcp.contract import ContractError, check_provider, discover
-from anymcp.host import Host, HostError
-from anymcp.paths import PathRefused, Roots
-from anymcp.server import COMPACT_TOOLS, INSTRUCTIONS, Tools
+from anyxmcp.check import check_target
+from anyxmcp.contract import ContractError, check_provider, discover
+from anyxmcp.host import Host, HostError
+from anyxmcp.paths import PathRefused, Roots
+from anyxmcp.server import COMPACT_TOOLS, INSTRUCTIONS, Tools
 
 
 def make(tmp_path=None, write=False, **options):
@@ -202,7 +202,7 @@ def test_direct_mode_has_typed_tools_and_hides_disabled_ones(tmp_path):
 def test_read_only_mappings_in_results_and_refusals_are_sent_as_plain_json():
     from types import MappingProxyType
 
-    from anymcp.host import dumps, error_record
+    from anyxmcp.host import dumps, error_record
 
     nested = MappingProxyType({"a": (MappingProxyType({"b": 1}),)})
     assert dumps(nested) == '{"a":[{"b":1}]}'
@@ -289,7 +289,7 @@ def test_windows_names_that_mean_something_else_are_refused(tmp_path, path):
 
 
 def test_a_sibling_that_differs_only_in_case_is_outside(tmp_path, monkeypatch):
-    from anymcp import paths
+    from anyxmcp import paths
 
     root = tmp_path / "models"
     root.mkdir()
@@ -306,13 +306,13 @@ def test_the_direct_mode_hint_names_no_missing_tool():
 
 
 def test_check_finds_a_forbidden_import_and_a_duplicate_domain(monkeypatch, capsys):
-    import anymcp.contract as contract
-    from anymcp.check import check_target
-    from anymcp.cli import main
+    import anyxmcp.contract as contract
+    from anyxmcp.check import check_target
+    from anyxmcp.cli import main
 
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([os.path.dirname(__file__), os.environ.get("PYTHONPATH", ""), *sys.path]))
-    for factory, found in (("hosted", "using the provider imports anymcp"), ("late", "using the provider imports anymcp"),
-                           ("on_demand", "source imports mcp or anymcp")):
+    for factory, found in (("hosted", "using the provider imports anyxmcp"), ("late", "using the provider imports anyxmcp"),
+                           ("on_demand", "source imports mcp or anyxmcp")):
         assert any(found in problem for problem in check_target("fake", f"hosted_provider:{factory}")), factory
 
     class Point:
@@ -326,10 +326,30 @@ def test_check_finds_a_forbidden_import_and_a_duplicate_domain(monkeypatch, caps
     assert "more than one" in capsys.readouterr().out
 
 
+def test_providers_under_the_old_group_name_are_found_once(monkeypatch):
+    import anyxmcp.contract as contract
+    from importlib.metadata import EntryPoint
+
+    def point(name, value, group):
+        return EntryPoint(name, value, group)
+
+    new, old = "anyxmcp.providers", "anymcp.providers"
+    installed = {new: [point("moved", "fake_provider:provider", new), point("two", "fake_provider:provider", new)],
+                 old: [point("moved", "fake_provider:provider", old), point("two", "other:provider", old),
+                       point("not_yet", "fake_provider:provider", old)]}
+    monkeypatch.setattr(contract, "entry_points", lambda group: installed[group])
+    loaders = discover()
+    assert sorted(loaders) == ["moved", "not_yet", "two"]
+    for name in ("moved", "not_yet"):
+        assert loaders[name]() is not None
+    with pytest.raises(ContractError, match="more than one"):
+        loaders["two"]()
+
+
 def test_the_readme_example_conforms(tmp_path, monkeypatch):
     from pathlib import Path
 
-    from anymcp.check import check_target
+    from anyxmcp.check import check_target
 
     text = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
     (tmp_path / "readme_example.py").write_text(text.split("```python\n", 1)[1].split("```", 1)[0], encoding="utf-8")
@@ -442,7 +462,7 @@ def _run_turns(plan):
 
     import anyio
 
-    from anymcp.server import Turns
+    from anyxmcp.server import Turns
 
     started, active, overlaps = [], {}, []
 
@@ -489,7 +509,7 @@ def test_writes_run_alone_and_domains_side_by_side():
 def test_a_cancelled_or_failed_call_gives_its_turn_away():
     import anyio
 
-    from anymcp.server import Turns
+    from anyxmcp.server import Turns
 
     async def run():
         turns, seen = Turns(), []
@@ -533,7 +553,7 @@ def test_later_saves_do_not_keep_an_earlier_one_waiting():
 def test_a_save_waits_for_an_earlier_call_whose_effect_is_not_known_yet():
     import anyio
 
-    from anymcp.server import Turns
+    from anyxmcp.server import Turns
 
     async def run():
         turns, order = Turns(), []

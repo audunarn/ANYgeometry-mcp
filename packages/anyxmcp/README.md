@@ -1,11 +1,11 @@
-# anymcp
+# anyxmcp
 
 One MCP server for the ANY* engineering packages. Any MCP client, and so any LLM that a
 client can drive, can build, mesh, solve and read an ANYfem model, and use the packages
 around it.
 
-`anymcp` holds no engineering code. Each package describes its own operations in plain
-Python data and registers them under the entry point group `anymcp.providers`. The server
+`anyxmcp` holds no engineering code. Each package describes its own operations in plain
+Python data and registers them under the entry point group `anyxmcp.providers`. The server
 finds the installed ones. A package that is missing or broken does not stop the others.
 
 | Domain | Package | What it offers |
@@ -25,13 +25,15 @@ finds the installed ones. A package that is missing or broken does not stop the 
 
 ## Install and check
 
-Install `anymcp` in the Python environment that has the packages:
+Install `anyxmcp` in the Python environment that has the packages:
 
 ```
-python -m pip install ./packages/anymcp
-anymcp list
-anymcp check
+python -m pip install ./packages/anyxmcp
+anyxmcp list
+anyxmcp check
 ```
+
+The project `anymcp` on PyPI is unrelated to this server.
 
 `list` shows the domains found. `check` tests every provider against the contract below and
 returns a non-zero exit code on a fault.
@@ -45,7 +47,7 @@ The server speaks MCP over standard input and output. Most clients take this for
   "mcpServers": {
     "any": {
       "command": "C:/path/to/environment/Scripts/python.exe",
-      "args": ["-m", "anymcp", "serve", "--root", "C:/path/to/work", "--allow-write"]
+      "args": ["-m", "anyxmcp", "serve", "--root", "C:/path/to/work", "--allow-write"]
     }
   }
 }
@@ -81,7 +83,7 @@ the `path` of the argument at fault. Results are compact JSON.
 
 ## Write a provider
 
-A provider and its package import neither `anymcp` nor an MCP or LLM package:
+A provider and its package import neither `anyxmcp` nor an MCP or LLM package:
 
 ```python
 class Provider:
@@ -124,7 +126,7 @@ def provider():
 ```
 
 ```toml
-[project.entry-points."anymcp.providers"]
+[project.entry-points."anyxmcp.providers"]
 example = "example.mcp_provider:provider"
 ```
 
@@ -136,7 +138,7 @@ example = "example.mcp_provider:provider"
 - An operation with effect `edit`, `compute` or `write` either raises and leaves the state as
   it was, or returns. If its reply is too large, the server says that the operation was done.
 - A schema type `integer` accepts `2`, not `2.0`.
-- Run `anymcp check --provider example=example.mcp_provider:provider`.
+- Run `anyxmcp check --provider example=example.mcp_provider:provider`.
 
 ## Limits
 
