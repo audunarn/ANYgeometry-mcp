@@ -18,7 +18,7 @@ MAX_RESULT_BYTES = 60_000
 MAX_DESCRIBE = 12
 MAX_MESSAGE = 2_000
 MIN_RESULT_BYTES = 1_000
-_log = logging.getLogger("anymcp")
+_log = logging.getLogger("anyxmcp")
 
 
 class HostError(ValueError):

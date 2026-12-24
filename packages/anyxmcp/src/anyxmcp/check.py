@@ -37,7 +37,7 @@ try:
 except Exception:
     pass
 print()
-print("ANYMCP-CHECK " + json.dumps({"forbidden": sorted(tops(sys.modules) & {"mcp", "anymcp"}), "eager": eager}))
+print("ANYXMCP-CHECK " + json.dumps({"forbidden": sorted(tops(sys.modules) & {"mcp", "anyxmcp"}), "eager": eager}))
 """
 
 
@@ -54,7 +54,7 @@ def _imports_host(module: str) -> bool:
         tree = ast.parse(stream.read())
     names = [alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names]
     names += [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and not node.level]
-    return any(name.partition(".")[0] in ("mcp", "anymcp") for name in names)
+    return any(name.partition(".")[0] in ("mcp", "anyxmcp") for name in names)
 
 
 def check_target(domain: str, target: str) -> list[str]:
@@ -69,10 +69,10 @@ def check_target(domain: str, target: str) -> list[str]:
     if lazy.returncode:
         problems.append(f"fresh import failed: {lazy.stderr.strip()[-500:]}")
     else:
-        line = next(item for item in lazy.stdout.splitlines() if item.startswith("ANYMCP-CHECK "))
+        line = next(item for item in lazy.stdout.splitlines() if item.startswith("ANYXMCP-CHECK "))
         found = json.loads(line.partition(" ")[2])
         if not found["forbidden"] and _imports_host(target.partition(":")[0]):
-            problems.append("the provider's source imports mcp or anymcp; neither it nor its package may need them")
+            problems.append("the provider's source imports mcp or anyxmcp; neither it nor its package may need them")
         if found["forbidden"]:
             problems.append(f"loading or using the provider imports {', '.join(found['forbidden'])}; neither it nor its package may need them")
         # What the package's own __init__ imports is its own choice.

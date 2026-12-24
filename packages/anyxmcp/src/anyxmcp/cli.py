@@ -1,4 +1,4 @@
-"""Command line: ``anymcp serve | list | check``."""
+"""Command line: ``anyxmcp serve | list | check``."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def _pairs(values: list[str]) -> dict[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="anymcp", description=__doc__)
+    parser = argparse.ArgumentParser(prog="anyxmcp", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (("serve", "run the MCP server on stdin/stdout"), ("list", "list the installed domains"),
                        ("check", "check providers against the contract")):
@@ -56,12 +56,10 @@ def main(argv: list[str] | None = None) -> int:
         for item in Host(loaders, roots).find()["domains"]:
             print(f"{item['domain']}: {item.get('summary') or 'UNAVAILABLE ' + item['unavailable']}")
         return 0
-    from importlib.metadata import entry_points
-
     from .check import check_target
-    from .contract import GROUP
+    from .contract import provider_points
 
-    targets = {point.name: point.value for point in entry_points(group=GROUP)} | extra
+    targets = {point.name: point.value for point in provider_points()} | extra
     failed = False
     for domain in loaders:
         try:

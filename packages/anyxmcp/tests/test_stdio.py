@@ -15,7 +15,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 def test_a_client_can_find_describe_run_and_read():
     here = Path(__file__).parent
     path = os.pathsep.join([str(here), str(here.parent / "src"), os.environ.get("PYTHONPATH", "")])
-    server = StdioServerParameters(command=sys.executable, args=["-m", "anymcp", "serve", "--domains", "fake",
+    server = StdioServerParameters(command=sys.executable, args=["-m", "anyxmcp", "serve", "--domains", "fake",
                                    "--provider", "fake=fake_provider:provider"], env={**os.environ, "PYTHONPATH": path})
 
     async def run():
@@ -44,7 +44,7 @@ def _server(target, *more):
     here = Path(__file__).parent
     path = os.pathsep.join([str(here), str(here.parent / "src"), os.environ.get("PYTHONPATH", "")])
     return StdioServerParameters(command=sys.executable, env={**os.environ, "PYTHONPATH": path},
-                                 args=["-m", "anymcp", "serve", "--domains", "fake", "--provider", f"fake=fake_provider:{target}", *more])
+                                 args=["-m", "anyxmcp", "serve", "--domains", "fake", "--provider", f"fake=fake_provider:{target}", *more])
 
 
 def test_a_cancelled_call_that_still_waits_never_runs():

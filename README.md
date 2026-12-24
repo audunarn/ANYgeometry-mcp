@@ -2,7 +2,7 @@
 
 This repository holds two MCP servers:
 
-- [`packages/anymcp`](packages/anymcp/README.md): one server for all ANY* packages (ANYfem,
+- [`packages/anyxmcp`](packages/anyxmcp/README.md): one server for all ANY* packages (ANYfem,
   geometry, meshing, results, materials, loads and more). Use this one for new work.
 - `anygeometry-mcp`, described below: the original server for one ANYgeometry document.
 

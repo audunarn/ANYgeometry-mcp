@@ -14,7 +14,9 @@ from jsonschema.validators import extend
 from jsonschema.exceptions import SchemaError
 
 CONTRACT = 1
-GROUP = "anymcp.providers"
+GROUP = "anyxmcp.providers"
+# The name before the rename; read so that packages installed earlier keep working.
+OLD_GROUP = "anymcp.providers"
 EFFECTS = ("read", "edit", "compute", "write")
 MAX_SUMMARY = 160
 MAX_GUIDE = 1500
@@ -137,11 +139,19 @@ def load_factory(target: str) -> Callable[[], Any]:
     return getattr(import_module(module), attribute)
 
 
+def provider_points() -> list[Any]:
+    """Installed entry points; one registered under both group names counts once."""
+
+    points = list(entry_points(group=GROUP))
+    known = {(point.name, point.value) for point in points}
+    return points + [point for point in entry_points(group=OLD_GROUP) if (point.name, point.value) not in known]
+
+
 def discover(domains: tuple[str, ...] | None = None, extra: Mapping[str, str] | None = None) -> dict[str, Callable[[], Any]]:
     """Map each domain to a loader.  Nothing is imported before the loader runs."""
 
     loaders: dict[str, Callable[[], Any]] = {}
-    for point in entry_points(group=GROUP):
+    for point in provider_points():
         if point.name in loaders:
             def clash(name: str = point.name) -> Any:
                 raise ContractError(f"more than one installed package provides the domain {name!r}")
